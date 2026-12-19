@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+.astro/
+
+# Test & QA artifacts
+playwright-report/
+test-results/
+coverage/
+
+# Local & Agent artifacts
+.omc/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log

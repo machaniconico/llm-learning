@@ -1,0 +1,427 @@
+---
+id: M3-ATTN
+slug: m3-attention
+revision: 1
+phase: 1
+title: 注意機構
+titleEn: Attention
+tracks: [common, research, systems]
+prerequisites: []
+objectives:
+  - { id: scale, description: スケール係数を導く, competency: C1 }
+  - { id: forward, description: 多頭注意を実装する, competency: C2 }
+  - { id: cost, description: メモリ使用量を見積もる, competency: C3 }
+ladder:
+  derive: { itemIds: [variance, divisor] }
+  implement: { exerciseId: m3-attention }
+  debug: { caseIds: [mask, scale], predictionRequired: true }
+  estimate: { drillIds: [score-memory], toleranceLog10: 0.18 }
+  defend: { promptIds: [kv-sharing] }
+labIds: [attention-rope]
+sources:
+  - { ref: "Vaswani et al. (2017)", pointer: "§3.2.1, Eq. 1" }
+  - { ref: "Su et al. (2021)", pointer: "§3.2" }
+timeBudgetMin: 45
+tier: A
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import Lab from "../../labs/attention/AttentionRoPELab";
+import { id, starterCode, hiddenTests } from "../exercises/m3-attention.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+import {
+  LookupSentence,
+  FormulaMap,
+  CodeMap,
+  Mix,
+  Heads,
+  Growth,
+  Scaling,
+  MaskCheck,
+} from "../../components/Diagrams";
+import art from "../figures/generated.json";
+
+<section id="stage-intuition">
+
+## 01　文の中から情報を選ぶ
+
+<div class="prerequisites">
+  <small>前提知識</small>
+  <span>行列積（Matrix multiplication）</span>
+  <span>分散（Variance）</span>
+  <span>パイソン（Python）</span>
+</div>
+
+<details>
+<summary>前提を短くおさらいする</summary>
+
+行列積（Matrix multiplication）は、数字を並べた表どうしの掛け算です。左の表から 1 行、右の表から 1 列を取り、同じ順番の数字を掛けて足します。
+
+分散（Variance）は、平均からのずれを二乗して平均した、ばらつきの大きさです。例えば 2 と 4 の平均は 3、ずれは −1 と 1 なので、分散は 1 です。
+
+パイソン（Python）は、この演習で使うプログラミング言語です。関数の定義と、数字を並べた表の扱いを使います。
+
+</details>
+
+「猫が箱に入った。それは狭かった」の「それ」は何を指すでしょう。猫と箱を同じように扱うと、どちらが重要かを区別できません。
+
+注意機構（Attention）は、今読んでいる語に合わせて、周りの語から受け取る情報の割合を変える仕組みです。重み（Attention weight）は、それぞれの語に割り当てる割合です。この文なら「それ」を読むときに「箱」の割合を高くできると便利です。
+
+トークン（Token）は、文章をモデルが扱えるように区切った一つ分です。一語がさらに分かれることもあります。ここでは説明のため、一語ずつ区切ります。
+
+- 問い（Query、Q）は、今の位置で何を探しているかを表す数字の並びです。
+- 索引（Key、K）は、探している情報と合うかを調べるための目印です。
+- 値（Value、V）は、その位置から実際に受け取る情報です。
+
+<figure data-figure-id="lookup">
+  <img src={pathFor(art.figures[0].file)} alt={art.figures[0].alt} />
+  <div data-figure-label="" class="q">
+    Q　問い
+  </div>
+  <div data-figure-label="" class="k">
+    K　索引
+  </div>
+  <div data-figure-label="" class="v">
+    V　値
+  </div>
+  <figcaption>
+    図 1　索引を引くたとえ。実際は1枚を選ぶとは限らず、各 V
+    を重み付きで足し合わせます。
+  </figcaption>
+</figure>
+
+<LookupSentence />
+
+### どこまで見てよいか
+
+次の語を当てるとき、先に答えが見えたら練習になりません。因果マスク（Causal mask）は、今の位置より右のカードを伏せ、未来の語を参照できなくする仕組みです。
+
+<figure data-figure-id="mask">
+  <img
+    src={pathFor(art.figures[1].file)}
+    alt={art.figures[1].alt}
+    width="1536"
+    height="1024"
+  />
+  <div data-figure-label="" class="past">
+    過去
+  </div>
+  <div data-figure-label="" class="present">
+    Q　現在
+  </div>
+  <div data-figure-label="" class="future">
+    未来
+  </div>
+  <figcaption>
+    図
+    2　虫眼鏡が現在位置。猫と魚と今のカードは読めます。鍵の付いた3枚はまだ読めません。
+  </figcaption>
+</figure>
+
+### 見える情報をどう混ぜるか
+
+ソフトマックス（Softmax）は、照合の点数を、合計が 1 になる重みに変える計算です。高い点数には大きな割合を割り当てます。まずは V が数ひとつだけの例で、混ぜ方を見てみましょう。
+
+<Mix />
+
+<div data-testid="math-block" data-math-id="mix">
+
+$$
+y=w_1 V_1+w_2 V_2
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='matmul'
+  inputs='{"a":[[0.75,0.25]],"b":[[8],[4]]}'
+  result='{"product":[[7]]}'
+  purpose='二つの値を、問いとの相性に応じて違う割合で混ぜます。こうして得られる数が出力 y です。'
+  steps='それぞれの値 V に、その値の取り分を表す重み w を掛けます。小さな数字の 1 と 2 は参照先の番号です。|二つの答えを足します。重みの合計が 1 なので、答えは元の二つの値の間に収まります。'
+  example='8 の重みが 0.75、4 の重みが 0.25 なら、8 を 3 回、4 を 1 回使った平均と同じです。(8 + 8 + 8 + 4) ÷ 4 = 28 ÷ 4 = @。図 3 の棒で計算しても、8 × 0.75 と 4 × 0.25 で、6 と 1 を足すことになります。'
+/>
+
+</div>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　点数のばらつきをそろえる
+
+図 3 では重みを先に決めました。今度は、数字の並びから重みが決まるまでを追ってみましょう。
+
+### 同じ場所の数字を掛けて足す
+
+ベクトル（Vector）は、いくつかの数字を順番に並べたものです。内積（Dot product）は、二つのベクトルで同じ位置の数字を掛け、すべて足した数です。
+
+キー次元（Key dimension）は、一つの索引に並んでいる数字の個数です。式では d_k と書きます。
+
+<div data-testid="math-block" data-math-id="dot">
+
+$$
+s=q\cdot k=q_1k_1+\cdots+q_{d_k}k_{d_k}
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='dot-product'
+  inputs='{"q":[1,1,1,1],"k":[2,0,1,1]}'
+  result='{"score":4}'
+  purpose='一つの問い q と一つの索引 k がどれくらい合うか、内積を使って一つの点数 s にします。'
+  steps='問いと索引を上下に並べ、同じ列の数字どうしを掛けます。列の数がキー次元 d_k です。|左端から右端まで、掛けてできた数をすべて足します。式の点々は、途中の列でも同じ計算を続けるという意味です。'
+  example='問いを (1, 1, 1, 1)、索引を (2, 0, 1, 1) とします。1 × 2 + 1 × 0 + 1 × 1 + 1 × 1 = 2 + 0 + 1 + 1 = @。もう一つの索引が (0, 0, 0, 0) なら、こちらの点数は 0 です。'
+/>
+
+</div>
+
+<button data-notation-id="d_k">d_k の定義</button>
+
+### 列の数が増えたら、点数をどう調整するか
+
+スケーリング（Scaling）は、一定の数を掛けたり割ったりして数の大きさを調整することです。平方根（Square root）は、同じ数を二つ掛けると元の数になる数です。この式では 0 以上のほうを使います。
+
+<div data-testid="math-block" data-math-id="scale">
+
+$$
+s'=\frac{s}{\sqrt{d_k}}
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='scale'
+  inputs='{"score":4,"dK":4}'
+  result='{"scaled":2}'
+  purpose='列が多いほど、偶然でも点数の差が広がりやすくなります。列の数に合わせて差を縮め、一つの参照先に重みが集中しすぎるのを防ぎます。'
+  steps='列の数の平方根を求めます。√ は「同じ数を 2 回掛けると元の数になる、0 以上の数」を探す記号です。|どの索引の点数も同じ平方根で割ります。点数の順位は変わりません。'
+  example='4 列なら 2 × 2 = 4 なので √4 は 2 です。先ほどの 4 点を割ると 4 ÷ 2 = @。もう一方は 0 ÷ 2 = 0 です。差が 4 点から 2 点に縮まりました。'
+/>
+
+</div>
+
+独立（Independence）は、一方の結果を知っても、もう一方の結果が出る確率が変わらないことです。問いと索引を作る数字が互いに独立で、どれも平均 0、分散 1 の場合を考えます。
+
+標準偏差（Standard deviation）は、分散の 0 以上の平方根です。二乗する前の点数と同じ単位でばらつきを読めます。
+
+<div data-testid="math-block" data-math-id="variance">
+
+$$
+\mathrm{Var}(s)=d_k,\qquad
+\mathrm{Var}(s')=\frac{d_k}{(\sqrt{d_k})^2}=1
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='dot-variance'
+  inputs='{"dK":4}'
+  result='{"variance":4,"scaledVariance":1}'
+  purpose='点数を何度も計算したときのばらつきが、平方根で割ることでどうそろうかを確かめます。Var は分散のことです。'
+  steps='この条件では、各列の掛け算の結果も分散が 1 です。列どうしは独立なので、列の数だけ分散を足します。|点数を √d_k で割ると、平均からのずれも √d_k で割った大きさになります。分散はずれを二乗して求めるので、元の分散を (√d_k)²、つまり d_k で割ります。'
+  example='4 列なら元の分散は 1 + 1 + 1 + 1 = @。点数を √4 で割った後の分散は 4 ÷ (2 × 2) = @ です。これは 1 回の点数ではなく、何度も試したときの散らばりを表します。'
+/>
+
+</div>
+
+<details>
+<summary>導出を開く</summary>
+
+期待値（Expected value）は、起こり得る結果を、それぞれの確率で重み付けした平均です。問いと索引の数字が独立なので、同じ列の積の平均は 0 × 0 = 0、積の二乗の期待値は 1 × 1 = 1 です。
+
+共分散（Covariance）は、二つの量がそれぞれの平均からどれだけずれたかを掛けて平均した数です。列どうしが独立なら共分散は 0 です。足し算の分散を展開したとき、異なる列を掛けた分が消えるので、各列の分散の和だけが残ります。
+
+</details>
+
+<Scaling />
+
+### 点数から重みを作り、値を混ぜる
+
+転置（Transpose）は、表の行と列を入れ替える操作です。式の右肩の T が目印です。
+
+指数関数（Exponential function、exp）は、ここでは約 2.718 を点数の分だけ累乗して、正の数を返す関数です。例えば、点数が 2 なら約 2.718 × 2.718 です。
+
+<div data-testid="math-block" data-math-id="attention">
+
+$$
+\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\left(\frac{QK^{\top}}{\sqrt{d_k}}\right)V
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='attention'
+  inputs='{"q":[[1,1,1,1]],"k":[[2,0,1,1],[0,0,0,0]],"v":[[8],[4]]}'
+  result='{"weights":[[0.8807970779778823,0.11920292202211755]],"output":[[7.523188311911529]]}'
+  purpose='ここまでの手順を一つの式にまとめます。問いごとに参照先の重みを決め、その割合で値を混ぜて、新しい表現を作ります。'
+  steps='問いの表 Q と索引の表 K を照合します。右肩の T は行と列の入れ替えです。こうして全組の内積を表にしてから、各点数を √d_k で割ります。|各行で、電卓の exp キーを使って点数を正の数に変え、それぞれを合計で割ります。これが Softmax です。|最後に図 3 と同じように、値の表 V の各行に重みを掛けて足します。'
+  example='2 点と 0 点なら exp(2) は約 7.389、exp(0) は 1 です。合計の約 8.389 でそれぞれ割ると、重みは約 @ と @。値が 8 と 4 なら、8 × 0.880797 + 4 × 0.119203 ≈ @。図 3 より 8 の取り分が増え、出力も 8 に近づきました。'
+/>
+
+</div>
+
+<FormulaMap />
+
+ヘッド（Attention head）は、問い、索引、値を使って情報を集める一つの計算単位です。系列長（Sequence length）は、一つの入力に含まれるトークンの個数です。表では n と書きます。d_v は一つの値に含まれる数字の個数です。
+
+積和回数（Multiply-accumulate count）は、掛け算をして足す操作を何回行うかを数えたものです。出力形状は行数 × 列数の順に読みます。
+
+| 1ヘッドの演算 | 出力形状 | 積和回数 |
+| ------------- | -------- | -------- |
+| Q と K の照合 | n × n    | n² d_k   |
+| 重みと V の積 | n × d_v  | n² d_v   |
+
+<Derive client:only="react" />
+</section>
+
+<section id="stage-lab">
+
+## 03　共有と回転を試す
+
+### 位置を針の向きで表す
+
+回転位置埋め込み（Rotary position embedding、RoPE）は、問いと索引の数字を 2 個ずつ組にし、語の位置に応じて各組を時計の針のように回す方法です。二つの針を同じだけ回しても、針どうしの角度は変わりません。これを利用して、語と語がどれだけ離れているかを照合に反映します。
+
+ノルム（Norm）は、ここではベクトルを矢印として見たときの長さです。直交変換（Orthogonal transformation）は、回転のように、どの矢印の長さも変えない変換です。
+
+ラジアン（Radian）は、円の半径と同じ長さだけ円周を進んだときの角度を 1 とする単位です。この実験では 1 ヘッドに 128 個の数字があり、2 個ずつ組にすると 64 組になります。
+
+余弦（Cosine、cos）は、長さ 1 の針を右向きから回したときの、針の先の横の位置です。正弦（Sine、sin）は、同じ針の先の縦の位置です。
+
+角周波数（Angular frequency）は、ここでは位置が 1 進むごとに針を何ラジアン回すかを表す数です。これを θᵢ と書きます。ペア番号 i は 0 から数えます。ここでは累乗のもとになる数を 10000 とし、$\theta_i = 10000^{-2i/128}$ と決めます。最初の組なら −2 × 0 ÷ 128 = 0 なので 10000 の 0 乗で 1 です。番号が大きい組ほどゆっくり回ります。
+
+<div data-testid="math-block" data-math-id="rope">
+
+$$
+(1,0)\ \longmapsto\ (\cos(m\theta_i),\sin(m\theta_i))
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='rope'
+  inputs='{"m":1,"pairIndex":0,"headDim":128,"base":10000,"x":[1,0]}'
+  result='{"rotated":[0.5403023058681398,0.8414709848078965]}'
+  purpose='右向きの長さ 1 の針を例に、語の位置が変わると針の先がどこに移るかを計算します。'
+  steps='位置 m と、ペア i が 1 歩で回る角度 θᵢ を掛けます。角度の単位はラジアンです。円を 1 周すると約 6.28 ラジアンです。|右向きから反時計回りにその角度だけ進みます。針の先の横の位置が cos、縦の位置が sin です。電卓では角度の設定を RAD にします。'
+  example='幅 128、累乗のもとが 10000 で最初のペア i = 0 を使うと、θ₀ は 10000 の 0 乗で 1 です。位置 m = 1 なら角度は 1 × 1 = 1 ラジアンです。針の先は (1, 0) から、横が cos(1) ≈ @、縦が sin(1) ≈ @ の点に移ります。'
+/>
+
+</div>
+
+### 索引と値を共有する
+
+KV キャッシュ（Key-value cache）は、次の語を作るたびに使い直す索引と値を、計算し直さずに済むように保存する場所です。まず 32 個のヘッドで、何組の索引と値を残すかを比べます。
+
+- 多頭注意（Multi-head attention、MHA）は、ここではヘッドごとに専用の索引と値を持つ方式です。
+- 多問合せ注意（Multi-query attention、MQA）は、すべてのヘッドで 1 組の索引と値を共有する方式です。
+- グループ化問合せ注意（Grouped-query attention、GQA）は、ヘッドをいくつかの組に分け、組の中だけで索引と値を共有する方式です。
+- 多頭潜在注意（Multi-head latent attention、MLA）は、索引と値を圧縮した形で保存し、使うときに復元する方式です。
+
+パラメータ（Parameter）は、学習を通じて調整される数です。実験の「注意層の重み」はこの数を保存する容量です。語どうしの割合とは区別しましょう。
+
+バッチサイズ（Batch size）は、同時に処理する文の数です。モデル幅（Model dimension）は、一つの位置を表すためにモデルが使う数字の個数です。ここでは 32 ヘッド × 128 個で 4096 です。
+
+テンソル（Tensor）は、表のように一つ以上の方向に数字を並べたものです。下の表で 1 × 32 × 8192 × 128 なら、文が 1 本、ヘッドが 32 個、各文に 8192 個のトークン、各トークンに 128 個の数字と読みます。
+
+ビット（Bit）は、0 か 1 のどちらかを記録できる情報の単位です。バイト（Byte）は、8 ビットを一組にした単位です。半精度浮動小数点数（Half-precision floating-point number、fp16）は、小数を含む数を 16 ビット、つまり 2 バイトで近似して表す形式です。
+
+ギビバイト（Gibibyte、GiB）は、1024 を 3 回掛けた 1,073,741,824 バイト分の容量です。方式を切り替え、KV キャッシュの容量がどう変わるか確かめましょう。次に位置とペアのスライダーで針の動きを試せます。
+
+<Lab client:only="react" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに移す
+
+射影（Projection）は、ここでは数字の並びに決まった表を掛けて、目的に合う別の並びに変える計算です。例えば (2, 3) を (1, 2) と照合して一つの数に写すなら、2 × 1 + 3 × 2 = 8 です。
+
+スコア行列（Score matrix）は、問いと索引の全組の点数を並べた表です。正規化（Normalization）は、ここでは各行の数字をその合計で割り、和が 1 になるようにそろえる操作です。
+
+1. 入力の表 X を W_Q、W_K、W_V で別々に射影します。各表を列の方向に h 組に切り分けると、各ヘッドの Q、K、V ができます。
+2. 各ヘッドで Q と転置した K を掛け、スコア行列を作ります。√d_k で割ってから因果マスク（Causal mask）を使い、今の位置までを True、未来を False にします。
+3. 行ごとに指数関数を使って正規化し、V を混ぜます。各ヘッドの結果を元の順で横につなぎます。
+
+出力射影（Output projection）は、横に並べた各ヘッドの結果を混ぜて、モデル幅に合わせる計算です。ここでは W_O を右から掛けます。
+
+<Heads />
+
+<CodeMap />
+
+オーバーフロー（Overflow）は、計算した数が大きすぎて、使っている形式で表せなくなることです。各行で最大の点数を引いてから指数関数を使うと、最大でも exp(0) = 1 です。分子と分母に同じ係数を掛けても比は変わりません。
+
+ナムパイ（NumPy）は、パイソンで表の計算をするための道具です。下のコードの np はその略記です。False の場所に置く -np.inf は負の無限大を表し、指数関数を通すと 0 になります。
+
+```python
+scores = q @ k.T / np.sqrt(q.shape[-1])
+scores = np.where(mask, scores, -np.inf)
+p = np.exp(scores - scores.max(axis=-1, keepdims=True))
+weights = p / p.sum(axis=-1, keepdims=True)
+output = weights @ v
+```
+
+### 同じ計算を三つの視点で読む
+
+- **手で実装する**　倍精度浮動小数点数（Double-precision floating-point number、float64）は、一つの数を 64 ビットで表す形式です。小さな丸め誤差を抑えるため、今回はこの形式で計算します。
+- **既存の関数を使う**　パイトーチ（PyTorch）は、モデルの学習や計算に使えるパイソンの道具です。どの設定で未来の情報を隠すか確認します。
+- **一度に使うメモリを減らす**　フラッシュアテンション（FlashAttention）は、スコア行列を小さな区画に分け、全体を保存せずに注意機構を計算する方法です。途中までの計算をどう使い直すかに注目しましょう。
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　異常の原因を絞る
+
+2つの症状が、それぞれどの段階で起きるか考えてください。回答を選ぶ前に、図 2 の鍵の位置と図 4 の棒の長さを思い出してみましょう。
+
+<Debug client:load />
+
+<MaskCheck />
+
+### 実務の落とし穴
+
+- **マスクの向き**　使う道具によって True が「参照可」と「除外」のどちらを表すかが異なります。未来の入力だけを書き換え、過去の出力が動かないことを確認しましょう。
+- **すべての位置が無効な行**　パディング（Padding）は、長さの違う文をまとめて扱うため、短い文の末尾などに空き枠を足す処理です。すべてが空き枠で点数が負の無限大の行は、最大値を引くと計算が定義できません。非数（Not a number、NaN）は、数として表せない計算結果を示す印です。こうした行を正規化から外し、出力の扱いを先に決めます。
+- **評価時の揺れ**　ドロップアウト（Dropout）は、学習中に一部の出力をランダムに 0 にし、特定の情報に頼りすぎるのを防ぐ方法です。同じ入力で結果が変わるときは、評価時にこの処理を無効にしたか確認しましょう。
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+  <li>
+    Vaswani et al. (2017), Attention Is All You Need, §3.2.1, Eq.
+    1　内積のスケーリング
+  </li>
+  <li>Su et al. (2021), RoFormer, §3.2　相対位置を回転で表す設計</li>
+</ul>
+
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　容量を見積もり、設計を説明する
+
+系列長 n を変えると、各位置から見た参照先の数も変わります。まず1層、1ヘッド、1系列だけで数えます。
+
+<Growth />
+
+<div data-testid="math-block" data-math-id="score-memory">
+
+$$
+\mathrm{bytes}=B\times h\times n^2\times b
+$$
+
+{/* prettier-ignore */}
+<MathExplain
+  kind='score-matrix-bytes'
+  inputs='{"batch":1,"heads":2,"seqLen":3,"bytesPerElement":2}'
+  result='{"bytes":36}'
+  purpose='全組の照合点を表にして一度に保存すると、1 層あたりどれだけのメモリが必要かを求めます。'
+  steps='長さ n の文なら、問いが n 個、参照先も n 個です。全組を並べると n 行 n 列で、マスの数は n × n です。|同時に扱う文の数 B とヘッド数 h を掛けて、すべての表のマスを数えます。最後に 1 マスのバイト数 b を掛けます。'
+  example='文が 1 本、ヘッドが 2 個、長さが 3 なら、3 × 3 の表が 2 枚で 18 マスです。16 ビットの数（fp16）は 1 マス 2 バイトなので、18 × 2 = @ バイトです。'
+/>
+
+</div>
+
+次は同じ手順で長い文に挑戦しましょう。バイトから GiB に直すときは、1024 で 3 回割ります。
+
+<Assess client:only="react" />
+</section>

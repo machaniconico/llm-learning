@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "figures": [
+    {
+      "id": "lookup",
+      "file": "figures/lookup.png",
+      "prompt": "Wide landscape 3:2 minimalist Japanese engineering textbook illustration for explaining attention as a memory lookup. Warm ivory paper background. Precise isometric technical pen illustration with gentle halftone shadows. Left one cobalt blue query card with a distinctive triangular notch at its upper edge, center an orderly fan of four amber index tabs each attached to a teal data card. One matching triangular notched amber tab is pulled forward together with its teal card. Right a single isolated teal output card. A fine dotted cobalt path links the query to the pulled tab. Beautiful restrained ink contours and subtle paper grain. No letters, no numbers, no typography, no icons, no chart, no equations. Generous margins.",
+      "model": "image_gen",
+      "sha256": "877c29c7678ffe2d94964d756b8d537c0d543fb7c83329fd4f7b64be92706d24",
+      "kind": "conceptual",
+      "alt": "青い問い合わせ札の切り欠きと黄の索引を照合し、対応する緑の情報カードを取り出す例"
+    },
+    {
+      "id": "mask",
+      "file": "figures/mask.png",
+      "prompt": "Landscape 3:2 educational diagram for a Japanese beginner textbook on causal masking in language models. Warm ivory background, sparse isometric technical pen drawing with subtle paper grain, navy outlines and light hatching. Exactly one straight horizontal row of six square flashcards spaced slightly apart on a desk. The first two cards face up with simple drawn objects: a cat, a fish. The third, current card has a cobalt blue frame and a magnifying glass on it. The remaining three cards to its right are face-down with identical gray diagonal hatch patterns, each with a subtle closed padlock symbol. Clear visual split past vs unseen future. No words, letters, numbers, typography, formulas, arrows, or captions. Center entire row in frame.",
+      "model": "image_gen",
+      "sha256": "593e9de6ed325ba426d875ec27b49d6f0bf5b769de20c047d274df340262a1d8",
+      "kind": "conceptual",
+      "alt": "左から猫、魚、青枠の虫眼鏡の3枚は見える。右の3枚には鍵がかかり、未来の情報は読めない。"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+---
+import {terms} from '../content/glossary/terms.json'
+import Layout from '../layouts/WorkbenchLayout.astro'
+import {symbols} from '../content/glossary/notation.json'
+---
+<Layout title="記号台帳">
+<div class="eyebrow">M3　/　Reference</div>
+<h1>記号台帳</h1>
+<p>各ヘッドの行列はバッチ軸を省いて表記します。</p>
+{symbols.map(s=><div data-radius="panel" class="ledger" id={s.id} data-testid="reference-row" data-notation-id={s.id}><button class={s.id.toLowerCase()} data-notation-id={s.id}>{s.id}</button><div><strong>{s.name} · {s.nameEn}</strong><br/><code>{s.shape}</code><p>{s.definition}</p></div></div>)}
+<h2>用語集</h2>
+<dl class="terms">
+  {terms.map(term => (
+    <div id={"term-" + term.id}>
+      <dt><strong>{term.ja}</strong>　{term.en}{term.alias && "（" + term.alias + "）"}</dt>
+      <dd>{term.definition}</dd>
+    </div>
+  ))}
+</dl>
+</Layout>
+<style>
+  .terms > div {
+    scroll-margin-top: 100px;
+    border-top: 1px solid var(--color-border);
+    padding: 1rem 0;
+  }
+  .terms > div:target strong { color: var(--color-accent); }
+  dd { max-width: 66ch; margin: .25em 0 0; }
+</style>

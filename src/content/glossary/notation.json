@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "symbols": [
+    {
+      "id": "Q",
+      "latex": "Q",
+      "name": "問い合わせ",
+      "nameEn": "Query",
+      "shape": "n × d_k",
+      "definition": "各位置から何を探すかを表す行列。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "K",
+      "latex": "K",
+      "name": "索引",
+      "nameEn": "Key",
+      "shape": "n × d_k",
+      "definition": "問い合わせとの一致度を測るための特徴。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "V",
+      "latex": "V",
+      "name": "値",
+      "nameEn": "Value",
+      "shape": "n × d_v",
+      "definition": "重みに応じて取り出す情報。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "n",
+      "latex": "n",
+      "name": "系列長",
+      "nameEn": "Sequence length",
+      "shape": "scalar",
+      "definition": "処理するトークン数。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "d_k",
+      "latex": "d_k",
+      "name": "キー次元",
+      "nameEn": "Key dimension",
+      "shape": "scalar",
+      "definition": "各ヘッドで内積を取る特徴数。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "d_model",
+      "latex": "d_{model}",
+      "name": "モデル幅",
+      "nameEn": "Model dimension",
+      "shape": "scalar",
+      "definition": "各位置が保持する表現の幅。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "h",
+      "latex": "h",
+      "name": "ヘッド数",
+      "nameEn": "Head count",
+      "shape": "scalar",
+      "definition": "並列に行う問い合わせの組数。",
+      "firstDefinedIn": "M3-ATTN"
+    },
+    {
+      "id": "W_O",
+      "latex": "W_O",
+      "name": "出力射影",
+      "nameEn": "Output projection",
+      "shape": "h d_v × d_model",
+      "definition": "連結したヘッドをモデル幅に写す行列。",
+      "firstDefinedIn": "M3-ATTN"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+---
+import Layout from '../../layouts/WorkbenchLayout.astro'
+import {getCollection,render} from 'astro:content'
+const [entry]=await getCollection('modules')
+const {Content}=await render(entry!)
+---
+<Layout title="Phase 1 / M3">
+<article>
+<div class="eyebrow">Module 03　·　45 min</div>
+<h1>Attention</h1>
+<p>文の中で、今読んでいる語と関係の深い言葉をどう見つけるのでしょう。</p>
+<Content/>
+</article>
+</Layout>
+
+<script>
+  for (const token of document.querySelectorAll('.katex-html .mathnormal')) {
+    const name=token.textContent
+    if(name && /^[QKV]$/i.test(name)) token.classList.add(name.toLowerCase())
+  }
+  // Shiki sometimes groups names with adjacent punctuation in one span.
+  for (const token of document.querySelectorAll('#stage-implement pre.astro-code .line > span')) {
+    const parts = token.textContent?.split(/\b([qkv])\b/g)
+    if (!parts || parts.length < 3) continue
+    token.replaceChildren(...parts.map((text, index) => {
+      if (index % 2 === 0) return text
+      const label = document.createElement('span')
+      label.className = text
+      label.textContent = text
+      return label
+    }))
+  }
+</script>

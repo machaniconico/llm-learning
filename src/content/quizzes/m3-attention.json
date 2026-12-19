@@ -1,0 +1,85 @@
+{
+  "id": "m3-attention",
+  "items": [
+    {
+      "id": "q1",
+      "prompt": "内積を √d_k で割る目的は？",
+      "choices": [
+        {
+          "id": "a",
+          "text": "分散をそろえる"
+        },
+        {
+          "id": "b",
+          "text": "系列長を短くする"
+        }
+      ],
+      "correctChoiceId": "a",
+      "explanation": "独立で分散1の成分を仮定すると、積の和の分散は d_k になる。"
+    },
+    {
+      "id": "q2",
+      "prompt": "未来を参照させない処理は？",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Softmax 後に上三角をゼロにするだけ"
+        },
+        {
+          "id": "b",
+          "text": "Softmax 前に上三角を負の無限大にする"
+        }
+      ],
+      "correctChoiceId": "b",
+      "explanation": "正規化前に除外すると過去と現在だけで重みの和が1になる。"
+    },
+    {
+      "id": "q3",
+      "prompt": "GQA がグループ内で共有するのは？",
+      "choices": [
+        {
+          "id": "a",
+          "text": "K と V"
+        },
+        {
+          "id": "b",
+          "text": "Q のみ"
+        }
+      ],
+      "correctChoiceId": "a",
+      "explanation": "質問は分けたまま索引と値の保存量を減らす。"
+    },
+    {
+      "id": "q4",
+      "prompt": "RoPE の回転で保存される量は？",
+      "choices": [
+        {
+          "id": "a",
+          "text": "各成分の符号"
+        },
+        {
+          "id": "b",
+          "text": "ベクトルのノルム"
+        }
+      ],
+      "correctChoiceId": "b",
+      "explanation": "直交変換なので長さは変わらない。"
+    },
+    {
+      "id": "q5",
+      "prompt": "系列長が2倍になると密なスコア行列の要素数は？",
+      "choices": [
+        {
+          "id": "a",
+          "text": "2倍"
+        },
+        {
+          "id": "b",
+          "text": "4倍"
+        }
+      ],
+      "correctChoiceId": "b",
+      "explanation": "行と列の両方が2倍になる。"
+    }
+  ]
+}

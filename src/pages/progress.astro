@@ -1,0 +1,5 @@
+---
+import Layout from '../layouts/WorkbenchLayout.astro'
+import {Progress} from '../components/Records'
+---
+<Layout title="Progress"><Progress client:only="react"><p slot="fallback" role="status">進捗を読み込んでいます。</p></Progress></Layout>

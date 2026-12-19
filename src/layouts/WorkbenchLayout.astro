@@ -1,0 +1,35 @@
+---
+import '@fontsource/ibm-plex-sans-jp/400.css'
+import '@fontsource/ibm-plex-sans-jp/500.css'
+import '@fontsource/ibm-plex-sans-jp/600.css'
+import '@fontsource/space-grotesk/latin-600.css'
+import '@fontsource/geist/latin-400.css'
+import '@fontsource/jetbrains-mono/latin-400.css'
+import 'katex/dist/katex.min.css'
+import '../styles/tokens.css'
+import '../styles/typography.css'
+import TopBar from '../components/Workbench'
+const {title}=Astro.props
+---
+<!doctype html>
+<html lang="ja" data-theme="light">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>{title} | LLM-learning</title>
+<script is:inline>if(localStorage.getItem('llm-learning:theme')==='dark')document.documentElement.dataset.theme='dark'</script>
+<script is:inline>
+function rememberPalette(event) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault()
+    document.documentElement.dataset.pendingSearch = "true"
+  }
+}
+addEventListener("keydown", rememberPalette)
+addEventListener("shell-ready", () => removeEventListener("keydown", rememberPalette), {once:true})
+</script>
+</head>
+<body><TopBar client:load title={title}/><main><slot/></main><script is:inline>
+for(const name of ["Space Grotesk","Geist","IBM Plex Sans JP","JetBrains Mono"])document.fonts.load('16px "' + name + '"')
+</script></body>
+</html>

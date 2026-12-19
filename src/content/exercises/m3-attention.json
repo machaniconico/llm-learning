@@ -1,0 +1,36 @@
+{
+  "id": "m3-attention",
+  "tier": "A",
+  "title": "NumPy で注意機構を作る",
+  "entryPoints": ["scaled_dot_product_attention", "multi_head_attention"],
+  "starterCode": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    # 行ごとに正規化。mask が False の場所は除外する\n    raise NotImplementedError(\"出力と重みを返してください\")\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    # 特徴軸を分割し、各ヘッドの出力を連結して射影する\n    raise NotImplementedError(\"全ヘッドの出力を返してください\")\n",
+  "referenceSolution": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    logits = q @ k.T / np.sqrt(q.shape[-1])\n    if mask is not None:\n        logits = np.where(mask, logits, -np.inf)\n    weights = np.exp(logits - logits.max(axis=1, keepdims=True))\n    weights /= weights.sum(axis=1, keepdims=True)\n    return weights @ v, weights\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    mask = np.tri(len(x), dtype=bool) if causal else None\n    parts = [np.split(x @ w, num_heads, axis=1) for w in (w_q, w_k, w_v)]\n    heads = [scaled_dot_product_attention(q, k, v, mask)[0] for q, k, v in zip(*parts)]\n    return np.hstack(heads) @ w_o\n",
+  "hiddenTests": "import numpy as np\n\ndef _oracle(q,k,v,mask):\n    scores = np.einsum('ik,jk->ij',q,k) / (q.shape[1] ** 0.5)\n    scores = np.where(mask, scores, -np.inf)\n    p = np.exp(scores - np.max(scores, axis=-1, keepdims=True))\n    p = p / p.sum(axis=-1, keepdims=True)\n    return p @ v, p\n\ndef _compare(actual, expected):\n    assert actual.shape == expected.shape\n    assert np.allclose(actual, expected, atol=1e-10, rtol=0)\n\ndef _single(n, m, d, masked=False, scale=1):\n    rng = np.random.default_rng(12)\n    q,k,v = rng.normal(size=(n,d))*scale, rng.normal(size=(m,d)), rng.normal(size=(m,3))\n    mask = np.tri(n,m,dtype=bool) if masked else None\n    out,w = scaled_dot_product_attention(q,k,v,mask)\n    y,p = _oracle(q,k,v,True if mask is None else mask)\n    _compare(w,p)\n    _compare(out,y)\n\ndef _multi(h,causal):\n    rng = np.random.default_rng(481)\n    x = rng.normal(size=(5,8))\n    a,b,c,o = rng.normal(size=(4,8,8))\n    q,k,v = [(x @ w).reshape(5,h,-1) for w in (a,b,c)]\n    mask = np.tri(5,dtype=bool) if causal else True\n    heads = [_oracle(q[:,i],k[:,i],v[:,i],mask)[0] for i in range(h)]\n    _compare(multi_head_attention(x,a,b,c,o,h,causal),np.concatenate(heads,axis=1) @ o)\n\ndef test_scale():\n    _single(5,5,8)\n\ndef test_rectangular():\n    _single(3,6,4)\n\ndef test_mask():\n    _single(5,5,4,True)\n\ndef test_stability():\n    _single(4,4,4,False,10000)\n\ndef test_single_token():\n    _single(1,1,2)\n\ndef test_single_head():\n    _multi(1,False)\n\ndef test_split():\n    _multi(4,False)\n\ndef test_causality():\n    _multi(2,True)\n\ndef test_eight_heads():\n    _multi(8,True)\n",
+  "mutants": [
+    {
+      "id": "scale",
+      "description": "次元スケールを省く",
+      "code": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    logits = q @ k.T\n    if mask is not None:\n        logits = np.where(mask, logits, -np.inf)\n    weights = np.exp(logits - logits.max(axis=1, keepdims=True))\n    weights /= weights.sum(axis=1, keepdims=True)\n    return weights @ v, weights\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    mask = np.tri(len(x), dtype=bool) if causal else None\n    parts = [np.split(x @ w, num_heads, axis=1) for w in (w_q, w_k, w_v)]\n    heads = [scaled_dot_product_attention(q, k, v, mask)[0] for q, k, v in zip(*parts)]\n    return np.hstack(heads) @ w_o\n"
+    },
+    {
+      "id": "mask",
+      "description": "マスクを反転",
+      "code": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    logits = q @ k.T / np.sqrt(q.shape[-1])\n    if mask is not None:\n        logits = np.where(~mask, logits, -np.inf)\n    weights = np.exp(logits - logits.max(axis=1, keepdims=True))\n    weights /= weights.sum(axis=1, keepdims=True)\n    return weights @ v, weights\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    mask = np.tri(len(x), dtype=bool) if causal else None\n    parts = [np.split(x @ w, num_heads, axis=1) for w in (w_q, w_k, w_v)]\n    heads = [scaled_dot_product_attention(q, k, v, mask)[0] for q, k, v in zip(*parts)]\n    return np.hstack(heads) @ w_o\n"
+    },
+    {
+      "id": "axis",
+      "description": "列方向に正規化",
+      "code": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    logits = q @ k.T / np.sqrt(q.shape[-1])\n    if mask is not None:\n        logits = np.where(mask, logits, -np.inf)\n    weights = np.exp(logits - logits.max(axis=1, keepdims=True))\n    weights /= weights.sum(axis=0, keepdims=True)\n    return weights @ v, weights\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    mask = np.tri(len(x), dtype=bool) if causal else None\n    parts = [np.split(x @ w, num_heads, axis=1) for w in (w_q, w_k, w_v)]\n    heads = [scaled_dot_product_attention(q, k, v, mask)[0] for q, k, v in zip(*parts)]\n    return np.hstack(heads) @ w_o\n"
+    },
+    {
+      "id": "order",
+      "description": "連結順を逆転",
+      "code": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    logits = q @ k.T / np.sqrt(q.shape[-1])\n    if mask is not None:\n        logits = np.where(mask, logits, -np.inf)\n    weights = np.exp(logits - logits.max(axis=1, keepdims=True))\n    weights /= weights.sum(axis=1, keepdims=True)\n    return weights @ v, weights\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    mask = np.tri(len(x), dtype=bool) if causal else None\n    parts = [np.split(x @ w, num_heads, axis=1) for w in (w_q, w_k, w_v)]\n    heads = [scaled_dot_product_attention(q, k, v, mask)[0] for q, k, v in zip(*parts)]\n    return np.hstack(heads[::-1]) @ w_o\n"
+    },
+    {
+      "id": "project",
+      "description": "出力射影を省く",
+      "code": "import numpy as np\n\ndef scaled_dot_product_attention(q, k, v, mask=None):\n    logits = q @ k.T / np.sqrt(q.shape[-1])\n    if mask is not None:\n        logits = np.where(mask, logits, -np.inf)\n    weights = np.exp(logits - logits.max(axis=1, keepdims=True))\n    weights /= weights.sum(axis=1, keepdims=True)\n    return weights @ v, weights\n\ndef multi_head_attention(x, w_q, w_k, w_v, w_o, num_heads, causal=False):\n    mask = np.tri(len(x), dtype=bool) if causal else None\n    parts = [np.split(x @ w, num_heads, axis=1) for w in (w_q, w_k, w_v)]\n    heads = [scaled_dot_product_attention(q, k, v, mask)[0] for q, k, v in zip(*parts)]\n    return np.hstack(heads)\n"
+    }
+  ]
+}

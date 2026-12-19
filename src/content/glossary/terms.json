@@ -1,0 +1,419 @@
+{
+  "schemaVersion": 1,
+  "terms": [
+    {
+      "id": "matmul",
+      "ja": "行列積",
+      "en": "Matrix multiplication",
+      "definedIn": "M3-ATTN",
+      "definition": "数字を並べた表どうしの掛け算です。"
+    },
+    {
+      "id": "variance",
+      "ja": "分散",
+      "en": "Variance",
+      "definedIn": "M3-ATTN",
+      "definition": "平均からのずれを二乗して平均した、ばらつきの大きさです。"
+    },
+    {
+      "id": "python",
+      "ja": "パイソン",
+      "en": "Python",
+      "definedIn": "M3-ATTN",
+      "definition": "この演習で使うプログラミング言語です。"
+    },
+    {
+      "id": "attention",
+      "ja": "注意機構",
+      "en": "Attention",
+      "definedIn": "M3-ATTN",
+      "definition": "今読んでいる語に合わせて、周りの語から受け取る情報の割合を変える仕組みです。"
+    },
+    {
+      "id": "weight",
+      "ja": "重み",
+      "en": "Attention weight",
+      "definedIn": "M3-ATTN",
+      "definition": "それぞれの語に割り当てる割合です。"
+    },
+    {
+      "id": "token",
+      "ja": "トークン",
+      "en": "Token",
+      "definedIn": "M3-ATTN",
+      "definition": "文章をモデルが扱えるように区切った一つ分です。"
+    },
+    {
+      "id": "query",
+      "ja": "問い",
+      "en": "Query",
+      "definedIn": "M3-ATTN",
+      "definition": "今の位置で何を探しているかを表す数字の並びです。",
+      "alias": "Q"
+    },
+    {
+      "id": "key",
+      "ja": "索引",
+      "en": "Key",
+      "definedIn": "M3-ATTN",
+      "definition": "探している情報と合うかを調べるための目印です。",
+      "alias": "K"
+    },
+    {
+      "id": "value",
+      "ja": "値",
+      "en": "Value",
+      "definedIn": "M3-ATTN",
+      "definition": "その位置から実際に受け取る情報です。",
+      "alias": "V"
+    },
+    {
+      "id": "causal",
+      "ja": "因果マスク",
+      "en": "Causal mask",
+      "definedIn": "M3-ATTN",
+      "definition": "今の位置より右のカードを伏せ、未来の語を参照できなくする仕組みです。"
+    },
+    {
+      "id": "softmax",
+      "ja": "ソフトマックス",
+      "en": "Softmax",
+      "definedIn": "M3-ATTN",
+      "definition": "照合の点数を、合計が 1 になる重みに変える計算です。"
+    },
+    {
+      "id": "vector",
+      "ja": "ベクトル",
+      "en": "Vector",
+      "definedIn": "M3-ATTN",
+      "definition": "いくつかの数字を順番に並べたものです。"
+    },
+    {
+      "id": "dot",
+      "ja": "内積",
+      "en": "Dot product",
+      "definedIn": "M3-ATTN",
+      "definition": "二つのベクトルで同じ位置の数字を掛け、すべて足した数です。"
+    },
+    {
+      "id": "key-dim",
+      "ja": "キー次元",
+      "en": "Key dimension",
+      "definedIn": "M3-ATTN",
+      "definition": "一つの索引に並んでいる数字の個数です。"
+    },
+    {
+      "id": "scaling",
+      "ja": "スケーリング",
+      "en": "Scaling",
+      "definedIn": "M3-ATTN",
+      "definition": "一定の数を掛けたり割ったりして数の大きさを調整することです。"
+    },
+    {
+      "id": "sqrt",
+      "ja": "平方根",
+      "en": "Square root",
+      "definedIn": "M3-ATTN",
+      "definition": "同じ数を二つ掛けると元の数になる数です。"
+    },
+    {
+      "id": "independence",
+      "ja": "独立",
+      "en": "Independence",
+      "definedIn": "M3-ATTN",
+      "definition": "一方の結果を知っても、もう一方の結果が出る確率が変わらないことです。"
+    },
+    {
+      "id": "std",
+      "ja": "標準偏差",
+      "en": "Standard deviation",
+      "definedIn": "M3-ATTN",
+      "definition": "分散の 0 以上の平方根です。"
+    },
+    {
+      "id": "expectation",
+      "ja": "期待値",
+      "en": "Expected value",
+      "definedIn": "M3-ATTN",
+      "definition": "起こり得る結果を、それぞれの確率で重み付けした平均です。"
+    },
+    {
+      "id": "covariance",
+      "ja": "共分散",
+      "en": "Covariance",
+      "definedIn": "M3-ATTN",
+      "definition": "二つの量がそれぞれの平均からどれだけずれたかを掛けて平均した数です。"
+    },
+    {
+      "id": "transpose",
+      "ja": "転置",
+      "en": "Transpose",
+      "definedIn": "M3-ATTN",
+      "definition": "表の行と列を入れ替える操作です。"
+    },
+    {
+      "id": "exp",
+      "ja": "指数関数",
+      "en": "Exponential function",
+      "definedIn": "M3-ATTN",
+      "definition": "ここでは約 2.718 を点数の分だけ累乗して、正の数を返す関数です。",
+      "alias": "exp"
+    },
+    {
+      "id": "head",
+      "ja": "ヘッド",
+      "en": "Attention head",
+      "definedIn": "M3-ATTN",
+      "definition": "問い、索引、値を使って情報を集める一つの計算単位です。"
+    },
+    {
+      "id": "length",
+      "ja": "系列長",
+      "en": "Sequence length",
+      "definedIn": "M3-ATTN",
+      "definition": "一つの入力に含まれるトークンの個数です。"
+    },
+    {
+      "id": "mac",
+      "ja": "積和回数",
+      "en": "Multiply-accumulate count",
+      "definedIn": "M3-ATTN",
+      "definition": "掛け算をして足す操作を何回行うかを数えたものです。"
+    },
+    {
+      "id": "rope",
+      "ja": "回転位置埋め込み",
+      "en": "Rotary position embedding",
+      "definedIn": "M3-ATTN",
+      "definition": "問いと索引の数字を 2 個ずつ組にし、語の位置に応じて各組を時計の針のように回す方法です。",
+      "alias": "RoPE"
+    },
+    {
+      "id": "norm",
+      "ja": "ノルム",
+      "en": "Norm",
+      "definedIn": "M3-ATTN",
+      "definition": "ここではベクトルを矢印として見たときの長さです。"
+    },
+    {
+      "id": "orthogonal",
+      "ja": "直交変換",
+      "en": "Orthogonal transformation",
+      "definedIn": "M3-ATTN",
+      "definition": "回転のように、どの矢印の長さも変えない変換です。"
+    },
+    {
+      "id": "radian",
+      "ja": "ラジアン",
+      "en": "Radian",
+      "definedIn": "M3-ATTN",
+      "definition": "円の半径と同じ長さだけ円周を進んだときの角度を 1 とする単位です。"
+    },
+    {
+      "id": "cosine",
+      "ja": "余弦",
+      "en": "Cosine",
+      "definedIn": "M3-ATTN",
+      "definition": "長さ 1 の針を右向きから回したときの、針の先の横の位置です。",
+      "alias": "cos"
+    },
+    {
+      "id": "sine",
+      "ja": "正弦",
+      "en": "Sine",
+      "definedIn": "M3-ATTN",
+      "definition": "同じ針の先の縦の位置です。",
+      "alias": "sin"
+    },
+    {
+      "id": "frequency",
+      "ja": "角周波数",
+      "en": "Angular frequency",
+      "definedIn": "M3-ATTN",
+      "definition": "ここでは位置が 1 進むごとに針を何ラジアン回すかを表す数です。"
+    },
+    {
+      "id": "kv",
+      "ja": "KV キャッシュ",
+      "en": "Key-value cache",
+      "definedIn": "M3-ATTN",
+      "definition": "次の語を作るたびに使い直す索引と値を、計算し直さずに済むように保存する場所です。"
+    },
+    {
+      "id": "mha",
+      "ja": "多頭注意",
+      "en": "Multi-head attention",
+      "definedIn": "M3-ATTN",
+      "definition": "ここではヘッドごとに専用の索引と値を持つ方式です。",
+      "alias": "MHA"
+    },
+    {
+      "id": "mqa",
+      "ja": "多問合せ注意",
+      "en": "Multi-query attention",
+      "definedIn": "M3-ATTN",
+      "definition": "すべてのヘッドで 1 組の索引と値を共有する方式です。",
+      "alias": "MQA"
+    },
+    {
+      "id": "gqa",
+      "ja": "グループ化問合せ注意",
+      "en": "Grouped-query attention",
+      "definedIn": "M3-ATTN",
+      "definition": "ヘッドをいくつかの組に分け、組の中だけで索引と値を共有する方式です。",
+      "alias": "GQA"
+    },
+    {
+      "id": "mla",
+      "ja": "多頭潜在注意",
+      "en": "Multi-head latent attention",
+      "definedIn": "M3-ATTN",
+      "definition": "索引と値を圧縮した形で保存し、使うときに復元する方式です。",
+      "alias": "MLA"
+    },
+    {
+      "id": "param",
+      "ja": "パラメータ",
+      "en": "Parameter",
+      "definedIn": "M3-ATTN",
+      "definition": "学習を通じて調整される数です。"
+    },
+    {
+      "id": "batch-size",
+      "ja": "バッチサイズ",
+      "en": "Batch size",
+      "definedIn": "M3-ATTN",
+      "definition": "同時に処理する文の数です。"
+    },
+    {
+      "id": "model-dim",
+      "ja": "モデル幅",
+      "en": "Model dimension",
+      "definedIn": "M3-ATTN",
+      "definition": "一つの位置を表すためにモデルが使う数字の個数です。"
+    },
+    {
+      "id": "tensor",
+      "ja": "テンソル",
+      "en": "Tensor",
+      "definedIn": "M3-ATTN",
+      "definition": "表のように一つ以上の方向に数字を並べたものです。"
+    },
+    {
+      "id": "bit",
+      "ja": "ビット",
+      "en": "Bit",
+      "definedIn": "M3-ATTN",
+      "definition": "0 か 1 のどちらかを記録できる情報の単位です。"
+    },
+    {
+      "id": "byte",
+      "ja": "バイト",
+      "en": "Byte",
+      "definedIn": "M3-ATTN",
+      "definition": "8 ビットを一組にした単位です。"
+    },
+    {
+      "id": "fp16",
+      "ja": "半精度浮動小数点数",
+      "en": "Half-precision floating-point number",
+      "definedIn": "M3-ATTN",
+      "definition": "小数を含む数を 16 ビット、つまり 2 バイトで近似して表す形式です。",
+      "alias": "fp16"
+    },
+    {
+      "id": "gib",
+      "ja": "ギビバイト",
+      "en": "Gibibyte",
+      "definedIn": "M3-ATTN",
+      "definition": "1024 を 3 回掛けた 1,073,741,824 バイト分の容量です。",
+      "alias": "GiB"
+    },
+    {
+      "id": "projection",
+      "ja": "射影",
+      "en": "Projection",
+      "definedIn": "M3-ATTN",
+      "definition": "ここでは数字の並びに決まった表を掛けて、目的に合う別の並びに変える計算です。"
+    },
+    {
+      "id": "scores",
+      "ja": "スコア行列",
+      "en": "Score matrix",
+      "definedIn": "M3-ATTN",
+      "definition": "問いと索引の全組の点数を並べた表です。"
+    },
+    {
+      "id": "normalize",
+      "ja": "正規化",
+      "en": "Normalization",
+      "definedIn": "M3-ATTN",
+      "definition": "ここでは各行の数字をその合計で割り、和が 1 になるようにそろえる操作です。"
+    },
+    {
+      "id": "output-proj",
+      "ja": "出力射影",
+      "en": "Output projection",
+      "definedIn": "M3-ATTN",
+      "definition": "横に並べた各ヘッドの結果を混ぜて、モデル幅に合わせる計算です。"
+    },
+    {
+      "id": "overflow",
+      "ja": "オーバーフロー",
+      "en": "Overflow",
+      "definedIn": "M3-ATTN",
+      "definition": "計算した数が大きすぎて、使っている形式で表せなくなることです。"
+    },
+    {
+      "id": "numpy",
+      "ja": "ナムパイ",
+      "en": "NumPy",
+      "definedIn": "M3-ATTN",
+      "definition": "パイソンで表の計算をするための道具です。"
+    },
+    {
+      "id": "fp64",
+      "ja": "倍精度浮動小数点数",
+      "en": "Double-precision floating-point number",
+      "definedIn": "M3-ATTN",
+      "definition": "一つの数を 64 ビットで表す形式です。",
+      "alias": "float64"
+    },
+    {
+      "id": "pytorch",
+      "ja": "パイトーチ",
+      "en": "PyTorch",
+      "definedIn": "M3-ATTN",
+      "definition": "モデルの学習や計算に使えるパイソンの道具です。"
+    },
+    {
+      "id": "flash",
+      "ja": "フラッシュアテンション",
+      "en": "FlashAttention",
+      "definedIn": "M3-ATTN",
+      "definition": "スコア行列を小さな区画に分け、全体を保存せずに注意機構を計算する方法です。"
+    },
+    {
+      "id": "padding",
+      "ja": "パディング",
+      "en": "Padding",
+      "definedIn": "M3-ATTN",
+      "definition": "長さの違う文をまとめて扱うため、短い文の末尾などに空き枠を足す処理です。"
+    },
+    {
+      "id": "nan",
+      "ja": "非数",
+      "en": "Not a number",
+      "definedIn": "M3-ATTN",
+      "definition": "数として表せない計算結果を示す印です。",
+      "alias": "NaN"
+    },
+    {
+      "id": "dropout",
+      "ja": "ドロップアウト",
+      "en": "Dropout",
+      "definedIn": "M3-ATTN",
+      "definition": "学習中に一部の出力をランダムに 0 にし、特定の情報に頼りすぎるのを防ぐ方法です。"
+    }
+  ]
+}

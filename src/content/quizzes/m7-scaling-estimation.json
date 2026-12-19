@@ -1,0 +1,85 @@
+{
+  "id": "m7-scaling-estimation",
+  "items": [
+    {
+      "id": "m7-q0",
+      "prompt": "6ND の D は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "層数"
+        },
+        {
+          "id": "opt-1",
+          "text": "総トークン数"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "各重みに仕事が発生する回数の目安です。"
+    },
+    {
+      "id": "m7-q1",
+      "prompt": "40%を掛け算に使うなら？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "0.4"
+        },
+        {
+          "id": "opt-1",
+          "text": "40"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "100で割ります。"
+    },
+    {
+      "id": "m7-q2",
+      "prompt": "延べ80時間を8台で等分すると？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "10時間"
+        },
+        {
+          "id": "opt-1",
+          "text": "640時間"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "台数で割ります。"
+    },
+    {
+      "id": "m7-q3",
+      "prompt": "重みの容量を半減する変更は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "層の幅を倍にする"
+        },
+        {
+          "id": "opt-1",
+          "text": "4 B から2 B にする"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "各要素に使う量が半分になります。"
+    },
+    {
+      "id": "m7-q4",
+      "prompt": "対数同士の直線の傾きが表す量は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "元の縦軸の平均"
+        },
+        {
+          "id": "opt-1",
+          "text": "べき指数"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "べき乗は対数を取ると掛け算になります。"
+    }
+  ]
+}

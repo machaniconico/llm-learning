@@ -1,7 +1,8 @@
 ---
+import {pathFor} from '../../paths'
 import Layout from '../../layouts/WorkbenchLayout.astro'
 import {getCollection,render} from 'astro:content'
-const [entry]=await getCollection('modules')
+const [entry]=await getCollection('modules',m=>m.data.id==='M3-ATTN')
 const {Content}=await render(entry!)
 ---
 <Layout title="Phase 1 / M3">
@@ -10,6 +11,7 @@ const {Content}=await render(entry!)
 <h1>Attention</h1>
 <p>文の中で、今読んでいる語と関係の深い言葉をどう見つけるのでしょう。</p>
 <Content/>
+<a class="primary" href={pathFor('learn/m4-transformer-gpt')}>次の章へ　GPT の構造</a>
 </article>
 </Layout>
 

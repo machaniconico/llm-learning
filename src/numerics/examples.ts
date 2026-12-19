@@ -1,3 +1,4 @@
+import { lessonValue } from "./lesson-math";
 import { z } from "zod";
 import { matrixFromRows, matrixToRows, matmul, transpose } from "./matrix";
 import { scaledDotProductAttention } from "./attention";
@@ -132,6 +133,6 @@ export function calculateExample(kind: string, inputs: unknown) {
         ),
       };
     default:
-      throw Error("未登録の計算例 " + kind);
+      return { value: lessonValue(kind, inputs) };
   }
 }

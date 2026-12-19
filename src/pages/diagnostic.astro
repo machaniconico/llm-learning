@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/WorkbenchLayout.astro'
+import Diagnostic from '../components/Diagnostic'
+---
+<Layout title="診断テスト">
+<div class="eyebrow">Placement　/　30 questions</div>
+<h1>診断テスト</h1>
+<p>知っている内容を確かめて、最初に復習したい章を見つけます。4問中3問、または3問中2問で基準達成です。未回答は不正解として数えます。自信の記録は任意で、合否や学習の進捗には影響しません。</p>
+<Diagnostic client:only="react"/>
+</Layout>

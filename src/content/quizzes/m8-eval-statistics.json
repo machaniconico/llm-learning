@@ -1,0 +1,85 @@
+{
+  "id": "m8-eval-statistics",
+  "items": [
+    {
+      "id": "m8-q0",
+      "prompt": "独立な問題を9倍にすると揺れは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "3分の1"
+        },
+        {
+          "id": "opt-1",
+          "text": "9分の1"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "平方根の逆数です。"
+    },
+    {
+      "id": "m8-q1",
+      "prompt": "復元抽出で同じ問題は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "一度だけ"
+        },
+        {
+          "id": "opt-1",
+          "text": "複数回出てよい"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "毎回元に戻します。"
+    },
+    {
+      "id": "m8-q2",
+      "prompt": "同じ設問を使う利点は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "自動で有意になる"
+        },
+        {
+          "id": "opt-1",
+          "text": "対応を使える"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "難易度の共有を利用できます。"
+    },
+    {
+      "id": "m8-q3",
+      "prompt": "検出力は何の確率？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "想定した差を検出する"
+        },
+        {
+          "id": "opt-1",
+          "text": "必ず正解する"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "差がある場合の検出率です。"
+    },
+    {
+      "id": "m8-q4",
+      "prompt": "5%の有意水準は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "差がないとき誤って差を検出する確率の基準"
+        },
+        {
+          "id": "opt-1",
+          "text": "真の差がある確率"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "帰無仮説のもとでの基準です。"
+    }
+  ]
+}

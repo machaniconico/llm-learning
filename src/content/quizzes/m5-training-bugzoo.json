@@ -1,0 +1,85 @@
+{
+  "id": "m5-training-bugzoo",
+  "items": [
+    {
+      "id": "m5-q0",
+      "prompt": "長さ4、上限8のときの倍率は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "2"
+        },
+        {
+          "id": "opt-1",
+          "text": "1"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "短い矢印は長くしません。"
+    },
+    {
+      "id": "m5-q1",
+      "prompt": "AdamW の減衰はどこに適用？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "重みに直接"
+        },
+        {
+          "id": "opt-1",
+          "text": "勾配に足して平均する"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "二乗平均の影響から切り離します。"
+    },
+    {
+      "id": "m5-q2",
+      "prompt": "助走中の歩幅は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "徐々に広げる"
+        },
+        {
+          "id": "opt-1",
+          "text": "最初から最大"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "初期の大きな変化を抑えます。"
+    },
+    {
+      "id": "m5-q3",
+      "prompt": "一組を覚える実験で確認するのは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "未知の文への性能"
+        },
+        {
+          "id": "opt-1",
+          "text": "更新処理が働くか"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "同じデータに適合するだけでは一般化は測れません。"
+    },
+    {
+      "id": "m5-q4",
+      "prompt": "検証文が学習に混ざったら？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "その結果を採用する"
+        },
+        {
+          "id": "opt-1",
+          "text": "重複のない集合で評価する"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "既知の答えで性能を高く見積もります。"
+    }
+  ]
+}

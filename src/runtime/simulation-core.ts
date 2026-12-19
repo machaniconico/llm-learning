@@ -1,3 +1,4 @@
+import { surface } from "../numerics/autograd";
 import { ropeFrequency, ropeHelixPoint } from "../numerics/rope";
 import { softmax } from "../numerics/softmax";
 import { simulationRequestSchema, type SimulationResponse } from "./protocol";
@@ -25,6 +26,16 @@ export function handleSimulationRequest(raw: unknown): SimulationResponse {
         code: "RESOURCE_LIMIT",
         message: "作業領域が上限を超えます",
       };
+    if (r.type === "surface") {
+      return {
+        type: "surface-result",
+        requestId,
+        workBytes,
+        x: r.x,
+        y: r.y,
+        ...surface(r.x, r.y),
+      };
+    }
     if (r.type === "rope") {
       const { m, pairIndex, headDim, base } = r,
         helix = ropeHelixPoint(m, pairIndex, headDim, base);

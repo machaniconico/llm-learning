@@ -16,4 +16,8 @@ export const checkPythonOutput = (a: string, b: string) =>
 export const checkSimulationWork = (bytes: number) =>
   limit(bytes, SIM_WORK_MAX_BYTES, "RESOURCE_LIMIT");
 export const estimateWorkBytes = (r: SimulationRequest) =>
-  r.type === "rope" ? 64 : r.numHeads * r.seqLen * (r.seqLen + 3 * r.dK) * 8;
+  r.type === "surface"
+    ? 32768
+    : r.type === "rope"
+      ? 64
+      : r.numHeads * r.seqLen * (r.seqLen + 3 * r.dK) * 8;

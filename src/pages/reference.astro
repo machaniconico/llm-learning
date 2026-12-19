@@ -1,16 +1,19 @@
 ---
+import extra from '../content/glossary/notation-1b.json'
+import definitions from "../content/glossary/definitions-1b.json"
+import additions from '../content/glossary/terms-1b.json'
 import {terms} from '../content/glossary/terms.json'
 import Layout from '../layouts/WorkbenchLayout.astro'
 import {symbols} from '../content/glossary/notation.json'
 ---
 <Layout title="記号台帳">
-<div class="eyebrow">M3　/　Reference</div>
+<div class="eyebrow">M1–M8　/　Reference</div>
 <h1>記号台帳</h1>
 <p>各ヘッドの行列はバッチ軸を省いて表記します。</p>
-{symbols.map(s=><div data-radius="panel" class="ledger" id={s.id} data-testid="reference-row" data-notation-id={s.id}><button class={s.id.toLowerCase()} data-notation-id={s.id}>{s.id}</button><div><strong>{s.name} · {s.nameEn}</strong><br/><code>{s.shape}</code><p>{s.definition}</p></div></div>)}
+{[...symbols,...extra.symbols].map(s=><div data-radius="panel" class="ledger" id={s.id} data-testid={s.firstDefinedIn==="M3-ATTN"?"reference-row":"reference-row-1b"} data-notation-id={s.id}><button class={s.id.toLowerCase()} data-notation-id={s.id}>{s.id}</button><div><strong>{s.name} · {s.nameEn}</strong><br/><code>{s.shape}</code><p>{s.definition}</p></div></div>)}
 <h2>用語集</h2>
 <dl class="terms">
-  {terms.map(term => (
+  {[...terms,...additions.terms.map(t=>({...t,alias:"",definition:Reflect.get(definitions,t.id)}))].map(term => (
     <div id={"term-" + term.id}>
       <dt><strong>{term.ja}</strong>　{term.en}{term.alias && "（" + term.alias + "）"}</dt>
       <dd>{term.definition}</dd>

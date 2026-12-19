@@ -1,12 +1,23 @@
-import { useEffect, useState } from "react";
-import { advance, db, moduleId } from "../stores/session";
+import { readDecimal } from "./decimal";
+import { useEffect, useRef, useState } from "react";
+import { advance, db, type ProgressRow } from "../stores/session";
 import {
   gradeEstimate,
   type EstimateResult,
 } from "../domain/assessment/estimate-grader";
 import { scoreQuiz, type QuizScore } from "../domain/assessment/quiz-scorer";
 import { createCard } from "../domain/srs/scheduler";
-import quiz from "../content/quizzes/m3-attention.json";
+import { fromSlug } from "../domain/curriculum/course";
+import { lessonKey, quizFor } from "./course-content";
+import {
+  scoreDebugAttempt,
+  debugLabState,
+} from "../domain/progress/debug-rung";
+import { TrainingEvidence, useTrainingEvidence } from "./TrainingEvidence";
+import { Experiment } from "./Experiment";
+import { updateLab } from "./CourseKit";
+import { Defence, response } from "./Defence";
+import { Confidence } from "./Diagnostic";
 import { attentionScoreMatrixBytes } from "../numerics/cost-models";
 import {
   applyDelayedTest,
@@ -19,7 +30,9 @@ function normalizeFormula(value: FormDataEntryValue | null) {
     .trim()
     .replace(/\s+/g, "");
 }
-export function Derive() {
+export function Derive({ slug = "m3-attention" }: { slug?: string }) {
+  const { derive } = lessonKey(slug);
+  const m3 = slug === "m3-attention";
   const [correct, set] = useState<boolean>();
   return (
     <form
@@ -28,102 +41,285 @@ export function Derive() {
       onSubmit={async (e) => {
         e.preventDefault();
         const d = new FormData(e.currentTarget),
-          ok =
-            normalizeFormula(d.get("variance")) === "d_k" &&
-            ["sqrt(d_k)", "√d_k", "√(d_k)"].includes(
-              normalizeFormula(d.get("divisor")),
-            );
-        if (ok) await advance({ deriveCompleted: true });
+          ok = derive.blanks.every((expected, i) => {
+            const input = normalizeFormula(d.get("blank-" + i));
+            if (m3)
+              return (
+                input === expected ||
+                (i === 1 && ["√d_k", "√(d_k)"].includes(input))
+              );
+            return input !== "" && Number(input) === Number(expected);
+          });
+        if (ok) await advance({ deriveCompleted: true }, fromSlug(slug).id);
         set(ok);
       }}
     >
       <h3>導出チェック</h3>
-      <p>記号は d_k、平方根は sqrt( ) または √ で表します。</p>
-      <label>
-        内積の分散
-        <input data-testid="derive-blank-1" name="variance" />
-      </label>
-      <label>
-        スコアの除数
-        <input data-testid="derive-blank-2" name="divisor" />
-      </label>
+      {m3 && <p>記号は d_k、平方根は sqrt( ) または √ で表します。</p>}
+      {derive.labels.map((label, i) => (
+        <label key={label}>
+          {label}
+          <input data-testid={"derive-blank-" + (i + 1)} name={"blank-" + i} />
+        </label>
+      ))}
       <button data-testid="derive-check">答え合わせ</button>
       {correct !== undefined && (
         <p role="status" data-testid="derive-result" data-correct={correct}>
           {correct
-            ? "正解です。標準偏差で割ると分散は1です。"
-            : "独立な積が何個あるかを考えてください。"}
+            ? "正解です。実験で数値を変えてみましょう。"
+            : "上の計算例で、何を掛け、何で割るかを確認してください。"}
         </p>
       )}
     </form>
   );
 }
-const cases = [
-  [
-    "mask",
-    "未来の語を変えると、先頭の出力まで変わった。",
-    "三角マスクの向きが逆",
-    "出力射影の省略",
-    "参照可能なのは列番号が行番号以下の位置です。",
-  ],
-  [
-    "scale",
-    "幅を増やすと重みがほぼ一点に集中した。",
-    "値行列の列が少ない",
-    "スコアの除算が抜けている",
-    "内積の分散はキー次元に比例します。",
-  ],
-] as const;
-export function Debug() {
-  const [answers, set] = useState<boolean[]>();
-  // Native radio inputs work before hydration. Wait for the handler before
-  // allowing a submit, which would otherwise navigate away from this lesson.
-  const [ready, setReady] = useState(false);
-  useEffect(() => setReady(true), []);
+interface Answer {
+  correct: boolean;
+  confidence: "sure" | "unsure";
+}
+export function Debug({ slug = "m3-attention" }: { slug?: string }) {
+  const moduleId = fromSlug(slug).id;
+  const { cases } = lessonKey(slug).debug;
+  const zoo = moduleId === "M5-TRAIN",
+    evaluation = moduleId === "M8-EVAL";
+  const evidence = useTrainingEvidence(zoo);
+  const [answers, answer] = useState<Record<string, Answer>>({}),
+    [follow, record] = useState<Record<string, boolean>>({}),
+    [attempt, retry] = useState(0),
+    [ready, enable] = useState(false),
+    [error, warn] = useState(false);
+  // A prediction may finish loading while another case is being answered.
+  const latestAnswers = useRef(answers);
+  const latestFollow = useRef(follow);
+  useEffect(() => enable(true), []);
+  const ids = cases.map((c) => c.id);
+  function compute(a: typeof answers, f: typeof follow) {
+    const results = Object.entries(a).map(([caseId, item]) => ({
+      caseId,
+      ...item,
+      followUpCorrect: f[caseId],
+    }));
+    const score = scoreDebugAttempt(moduleId, ids, results);
+    const pending = zoo ? ids.length - Object.keys(f).length : 0;
+    return {
+      ...score,
+      pending,
+      complete: score.passed && pending === 0,
+      calibration: scoreQuiz(results.map((r) => ({ ...r, itemId: r.caseId })))
+        .calibration,
+    };
+  }
+  const s = compute(answers, follow),
+    cal = s.calibration;
+  async function save(a: typeof answers, f: typeof follow) {
+    const score = compute(a, f);
+    if (score.answeredCount !== score.caseCount) return;
+    try {
+      await db.transaction(
+        "rw",
+        ["labProgress", "moduleProgress"],
+        async () => {
+          // Shared follow-ups notify every tab. A delayed notification in a
+          // different attempt must not undo a completed diagnosis or its raw score.
+          if (zoo) {
+            const prior = (
+              await db.table<ProgressRow>("moduleProgress").get(moduleId)
+            )?.ladder;
+            if (
+              prior?.debugTotalCount === score.required &&
+              prior.debugCorrectCount === score.required
+            )
+              return;
+          }
+          await updateLab(
+            moduleId === "M3-ATTN" ? "attention-rope" : slug,
+            debugLabState(score),
+          );
+          await advance(
+            {
+              debugCorrectCount: score.pending ? 0 : score.debugCorrectCount,
+              debugTotalCount: score.debugTotalCount,
+            },
+            moduleId,
+          );
+        },
+      );
+      warn(false);
+    } catch {
+      warn(true);
+    }
+  }
   return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        const data = new FormData(e.currentTarget);
-        const results = cases.map(([name], i) => data.get(name) === String(i));
-        await advance({
-          debugCorrectCount: results.filter(Boolean).length,
-          debugTotalCount: cases.length,
-        });
-        set(results);
-      }}
-    >
-      {cases.map(([id, title, a, b, why], i) => (
-        <fieldset key={id} data-testid="debug-case" data-case-id={id}>
-          <legend>{title}</legend>
-          {[a, b].map((choice, j) => (
-            <label key={j}>
-              <input type="radio" required name={id} value={j} />
-              {choice}
-            </label>
-          ))}
-          {answers && (
-            <p>
-              {answers[i]
-                ? "正解 · " + why
-                : "もう一度、図 " +
-                  (id === "mask" ? "2" : "4") +
-                  " と照らし合わせてみましょう。"}
+    <>
+      {moduleId === "M4-GPT" &&
+        [
+          ["no-residual", "残差接続だけを外す"],
+          ["no-layernorm", "層正規化だけを外す"],
+          ["post-ln", "正規化を処理後に移す"],
+        ].map(([id, label]) => (
+          <Experiment key={id} id={"m4-" + id} label={label!} />
+        ))}
+      <h3>{evaluation ? "判断の練習" : "原因を絞る"}</h3>
+      <p>
+        {s.caseCount} 問のうち {s.required}{" "}
+        問以上で合格です。各問で最初の答えを記録します。
+        {zoo &&
+          "各症例の確認実験でも予測を記録してください。予測の正誤は得点に含めません。"}
+      </p>
+      {zoo && (
+        <>
+          <p>
+            実験室の症例番号と対応しています。
+            <a href="#stage-lab">曲線を重ねて見る</a>
+            か、各問の比較表で変化の起きた時点を探しましょう。曲線の形だけで原因は決まりません。設問の追加情報も使ってください。
+          </p>
+          {evidence.retry}
+        </>
+      )}
+      {cases.map(({ id, prompt, choices, why, correctOptionId }, i) => (
+        <section data-testid="debug-case" data-case-id={id} key={id}>
+          {zoo && evidence.series && (
+            <TrainingEvidence series={evidence.series} index={i} />
+          )}
+          <form
+            key={attempt}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (latestAnswers.current[id]) return;
+              const form = new FormData(e.currentTarget);
+              const next: typeof answers = {
+                ...latestAnswers.current,
+                [id]: {
+                  correct: form.get("debug-" + id) === correctOptionId,
+                  confidence:
+                    form.get("debug-confidence-" + id) === "sure"
+                      ? "sure"
+                      : "unsure",
+                },
+              };
+              latestAnswers.current = next;
+              await save(next, latestFollow.current);
+              if (latestAnswers.current === next) answer(next);
+            }}
+          >
+            <fieldset disabled={!!answers[id]}>
+              <legend>
+                {i + 1}. {prompt}
+              </legend>
+              {choices.map((choice, j) => (
+                <label key={choice}>
+                  <input
+                    type="radio"
+                    required
+                    name={"debug-" + id}
+                    value={String.fromCharCode(97 + j)}
+                  />
+                  {choice}
+                </label>
+              ))}
+              {evaluation && (
+                <Confidence name={"debug-confidence-" + id} required />
+              )}
+              <button disabled={!ready} data-testid="debug-answer">
+                判断を確定
+              </button>
+            </fieldset>
+            {answers[id] && (
+              <p
+                role="status"
+                data-testid="debug-feedback"
+                data-correct={answers[id]!.correct}
+              >
+                {answers[id]!.correct ? "正解です。" : "もう一度考えましょう。"}
+                {why}
+              </p>
+            )}
+          </form>
+          {zoo && (
+            <Experiment
+              id={"m5-" + id}
+              caseIndex={i}
+              label={
+                answers[id]
+                  ? [
+                      "最大の学習率だけを下げる",
+                      "更新のたびに勾配を消す",
+                      "未来の列を隠す",
+                      "一つ先の語を正解に戻す",
+                      "行ごとに確率の和を1にする",
+                      "入力に位置の情報を足す",
+                      "検証用の文を学習から外す",
+                      "学習率の助走期間を設ける",
+                    ][i]!
+                  : "異常な設定を一つだけ修正"
+              }
+              onReveal={async (_, correct) => {
+                const next = { ...latestFollow.current, [id]: correct };
+                latestFollow.current = next;
+                await save(latestAnswers.current, next);
+                if (latestFollow.current === next) record(next);
+              }}
+            />
+          )}
+        </section>
+      ))}
+      {s.answeredCount === s.caseCount && (
+        <>
+          <div
+            role="status"
+            data-testid="debug-summary"
+            data-correct={s.correctCount}
+            data-total={s.caseCount}
+            data-required={s.required}
+            data-passed={s.passed}
+            data-complete={s.complete}
+            data-followups-pending={zoo ? s.pending : undefined}
+          >
+            {s.correctCount} / {s.caseCount} 問正解。
+            {s.complete
+              ? "合格です。"
+              : s.passed
+                ? "残りの確認実験は " + s.pending + " 件です。"
+                : "解説を確認してから、もう一度試しましょう。"}
+            {!s.passed && (
+              <button
+                data-testid="debug-retry"
+                onClick={() => {
+                  latestAnswers.current = {};
+                  answer(latestAnswers.current);
+                  retry(attempt + 1);
+                }}
+              >
+                最初から解き直す
+              </button>
+            )}
+          </div>
+          {evaluation && (
+            <p
+              data-testid="debug-calibration"
+              data-sure-correct={cal.sureCorrect}
+              data-sure-wrong={cal.sureWrong}
+              data-unsure-correct={cal.unsureCorrect}
+              data-unsure-wrong={cal.unsureWrong}
+            >
+              自信あり　正解 {cal.sureCorrect}、不正解 {cal.sureWrong}
+              。迷った　正解 {cal.unsureCorrect}、不正解 {cal.unsureWrong}。
             </p>
           )}
-        </fieldset>
-      ))}
-      <button type="submit" disabled={!ready}>
-        {ready ? "原因を確認" : "採点を準備中"}
-      </button>
-      <p role="status">
-        {answers &&
-          `診断結果　${answers.filter(Boolean).length} / ${cases.length} 問正解。各問題の解説を確認してください。`}
-      </p>
-    </form>
+        </>
+      )}
+      {error && (
+        <p role="alert">
+          保存できませんでした。
+          <button onClick={() => save(answers, follow)}>再保存</button>
+        </p>
+      )}
+    </>
   );
 }
-function Quiz() {
+function Quiz({ slug }: { slug: string }) {
+  const quiz = quizFor(slug),
+    moduleId = fromSlug(slug).id;
   const [result, set] = useState<QuizScore>();
   return (
     <form
@@ -170,7 +366,7 @@ function Quiz() {
                   enteredAtMs: delayed.record.enteredAtMs,
                   updatedAtMs: now,
                 });
-            } else await advance({ quizScore: r.score });
+            } else await advance({ quizScore: r.score }, moduleId);
           },
         );
         set(r);
@@ -225,141 +421,118 @@ function Quiz() {
     </form>
   );
 }
-export function Assess() {
-  const [grade, set] = useState<EstimateResult>(),
+export function Assess({ slug = "m3-attention" }: { slug?: string }) {
+  const { estimate, defend } = lessonKey(slug),
+    moduleId = fromSlug(slug).id;
+  const [grades, set] = useState<Record<string, EstimateResult>>({}),
     [defense, save] = useState(""),
-    [rubric, rate] = useState<string[]>([]);
+    [error, warn] = useState(false);
   return (
     <>
-      <form
-        data-radius="panel"
-        className="panel"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const d = new FormData(e.currentTarget);
-          const expected =
-            attentionScoreMatrixBytes({
-              batch: 1,
-              heads: 32,
-              seqLen: 8192,
-              bytesPerElement: 2,
-            }) /
-            2 ** 30;
-          const input = String(d.get("answer")).normalize("NFKC").trim();
-          const r = gradeEstimate({
-            answer: /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(input)
-              ? Number(input)
-              : NaN,
-            unit: String(d.get("unit")),
-            assumption: String(d.get("assumption")),
-            expected,
-            expectedUnit: "GiB",
-          });
-          if (r.verdict === "correct") await advance({ estimatePassed: true });
-          set(r);
-        }}
-      >
-        <h3>スコア行列の容量</h3>
-        <p>
-          B=1、h=32、n=8192、fp16。1層分の密なスコア行列だけで何 GiB
-          必要ですか。
-        </p>
-        <label>
-          見積もり
-          <input
-            data-testid="estimate-answer"
-            name="answer"
-            inputMode="decimal"
-          />
-        </label>
-        <label>
-          単位
-          <input data-testid="estimate-unit" name="unit" />
-        </label>
-        <label>
-          計算の前提
-          <textarea data-testid="estimate-assumption" name="assumption" />
-        </label>
-        <button data-testid="estimate-submit">見積もりを確認</button>
-        {grade && (
-          <p
-            data-testid="estimate-result"
-            data-verdict={grade.verdict}
-            role="status"
+      {estimate.drills.map(({ id, prompt, unit, why, expected }) => {
+        const grade = grades[id];
+        return (
+          <form
+            key={id}
+            className="panel"
+            data-radius="panel"
+            data-testid="estimate-drill"
+            data-drill-id={id}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const form = new FormData(e.currentTarget);
+              const result = gradeEstimate({
+                answer: readDecimal(form.get("answer")),
+                assumption: String(form.get("assumption")),
+                unit: String(form.get("unit")),
+                expectedUnit: unit,
+                expected:
+                  moduleId === "M3-ATTN"
+                    ? attentionScoreMatrixBytes({
+                        batch: 1,
+                        heads: 32,
+                        seqLen: 8192,
+                        bytesPerElement: 2,
+                      }) /
+                      2 ** 30
+                    : expected,
+              });
+              const next = { ...grades, [id]: result };
+              const estimatePassed = estimate.drills.every(
+                (d) => next[d.id]?.verdict === "correct",
+              );
+              await advance({ estimatePassed }, moduleId);
+              set(next);
+            }}
           >
-            {
-              {
-                correct: "正解です。",
-                partial: "近いです。1 GiB は 2³⁰ B です。",
-                incorrect: "単位と行列の要素数を確認してください。",
-                rejected: "前提を書いてください。",
-              }[grade.verdict]
-            }
-            {grade.verdict === "correct" && (
-              <span>
-                <br />
-                8192 行 × 8192 列で 67,108,864 マスです。 32 ヘッド分の表を 1
-                マス 2 バイトで保存すると、67,108,864 × 32 × 2 = 4,294,967,296
-                バイトです。 1 GiB は 1024 × 1024 × 1024 = 1,073,741,824
-                バイトなので、割ると 4 GiB です。
-              </span>
+            <h3>{moduleId === "M3-ATTN" ? "スコア行列の容量" : "見積もり"}</h3>
+            <p>{prompt}</p>
+            <label>
+              見積もり
+              <input
+                data-testid="estimate-answer"
+                name="answer"
+                inputMode="decimal"
+              />
+            </label>
+            <label>
+              単位（{unit}）<input data-testid="estimate-unit" name="unit" />
+            </label>
+            <label>
+              計算の前提
+              <textarea data-testid="estimate-assumption" name="assumption" />
+            </label>
+            <button data-testid="estimate-submit">見積もりを確認</button>
+            {grade && (
+              <p
+                data-testid="estimate-result"
+                data-verdict={grade.verdict}
+                role="status"
+              >
+                {
+                  {
+                    correct: "正解です。",
+                    partial: "近いです。",
+                    incorrect: "もう一度、桁と単位を確認しましょう。",
+                    rejected: "前提を書いてください。",
+                  }[grade.verdict]
+                }
+                {grade.verdict !== "rejected" && why}
+              </p>
             )}
-          </p>
-        )}
-      </form>
+          </form>
+        );
+      })}
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          const text = String(
-            new FormData(e.currentTarget).get("defend"),
-          ).trim();
-          if (text) {
-            await db.table("settings").put({ key: "defense-m3", value: text });
-            await advance({ defendWritten: true });
-            save(text);
-            rate([]);
-          }
+          const submission = response(new FormData(e.currentTarget), defend);
+          warn(!submission.answer);
+          if (!submission.answer) return;
+          await db.transaction(
+            "rw",
+            ["settings", "moduleProgress"],
+            async () => {
+              await db.table("settings").put({
+                key: "defense-" + slug.slice(0, 2),
+                value: submission.answer,
+              });
+              await db.table("settings").put({
+                key: "rubric-" + slug,
+                value: JSON.stringify(submission.ratings),
+              });
+              await advance({ defendWritten: true }, moduleId);
+            },
+          );
+          save(submission.answer);
         }}
       >
         <h3>設計を説明する</h3>
-        <label>
-          生成時に MHA から GQA に変える理由と代償は何ですか。
-          <textarea data-testid="defend-input" required name="defend" />
-        </label>
-        <button data-testid="defend-submit">模範解答と比べる</button>
-        {defense && (
-          <div
-            data-testid="defend-model-diff"
-            data-radius="panel"
-            className="panel"
-          >
-            <p>あなたの回答 · {defense}</p>
-            <p>
-              回答例 · KV
-              を32頭から8頭に共有すれば保存量は4分の1になる。表現の自由度が下がるため、長文での精度と生成速度を測って決める。
-            </p>
-            <h4>自己評価　{rubric.length} / 3</h4>
-            <p>自分の回答に含めた項目を選び、残った観点を書き足しましょう。</p>
-            {["容量の根拠", "精度への影響", "検証方法"].map((label) => (
-              <label key={label}>
-                <input
-                  type="checkbox"
-                  checked={rubric.includes(label)}
-                  onChange={(e) =>
-                    rate(
-                      e.currentTarget.checked
-                        ? [...rubric, label]
-                        : rubric.filter((key) => key !== label),
-                    )
-                  }
-                />
-                {label}を書けた
-              </label>
-            ))}
-          </div>
-        )}
+        <p>回答後に自己評価をつけられます。評価は任意です。</p>
+        <Defence prompt={defend} standalone answer={defense} />
+        {error && <p role="alert">空白以外の文字を入力してください。</p>}
       </form>
-      <Quiz />
+      <Quiz slug={slug} />
     </>
   );
 }

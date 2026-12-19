@@ -70,7 +70,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--fixtures-dir", type=Path, default=Path("tests/fixtures"))
+    parser.add_argument("--out-root", type=Path)
+    parser.set_defaults(fixtures_dir=None)
     args = parser.parse_args()
+    full = args.fixtures_dir is None
+    if not full and args.out_root is not None:
+        parser.error("--fixtures-dir and --out-root are mutually exclusive")
+    root = args.out_root or Path(".")
+    if full:
+        args.fixtures_dir = root / "tests/fixtures"
     data = dict(schemaVersion=1, generator="scripts/generate-reference.py",
                 numpyVersion=np.__version__, seed=SEED,
                 sdpa=[single(i) for i in range(6)],
@@ -88,6 +96,23 @@ def main():
     else:
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(payload)
+
+    if full:
+        # Isolated mode (-I) removes this script's directory from sys.path.
+        import sys
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from reference_data import fixtures
+        for slug, data in fixtures():
+            payload = (json.dumps(data, default=lambda x: x.tolist(), allow_nan=False)+"\n").encode()
+            for directory in ("tests", "public"):
+                path = root / directory / "fixtures" / (slug + ".json")
+                if args.check:
+                    if not path.is_file() or path.read_bytes() != payload:
+                        raise SystemExit(f"Reference mismatch: {path}")
+                else:
+                    path.parent.mkdir(exist_ok=True, parents=True)
+                    path.write_bytes(payload)
 
 
 if __name__ == "__main__":

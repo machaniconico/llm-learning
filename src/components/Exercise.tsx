@@ -4,6 +4,8 @@ import type { PythonResponse } from "../runtime/protocol";
 import { checkPythonCode } from "../runtime/resource-budget";
 import { advance, db } from "../stores/session";
 
+import { fromSlug } from "../domain/curriculum/course";
+import { lessonKey } from "./course-content";
 import { Play, Square, CheckCheck } from "lucide-react";
 const labels = ["Pure NumPy/PyTorch", "Production", "Kernel Intuition"];
 const states = {
@@ -20,6 +22,7 @@ export default function Exercise({
 }: {
   exercise: { id: string; starterCode: string; hiddenTests: string };
 }) {
+  const hints = lessonKey(exercise.id).tabs;
   const [tab, setTab] = useState(0),
     [status, setStatus] = useState<keyof typeof states>("idle"),
     [output, setOutput] = useState(""),
@@ -73,6 +76,12 @@ export default function Exercise({
           }),
         ],
       });
+      editor.current.scrollDOM.tabIndex = 0;
+      editor.current.scrollDOM.setAttribute(
+        "aria-label",
+        "コードのスクロール領域",
+      );
+      editor.current.scrollDOM.setAttribute("role", "region");
     }
     const observer = new IntersectionObserver(
       (entries) => {
@@ -109,9 +118,12 @@ export default function Exercise({
                 durationMs: r.durationMs,
                 attemptedAtMs: Date.now(),
               });
-              await advance({
-                implementPassRate: grade.passed / (grade.total || 1),
-              });
+              await advance(
+                {
+                  implementPassRate: grade.passed / (grade.total || 1),
+                },
+                fromSlug(exercise.id).id,
+              );
             },
           );
         } catch {
@@ -194,15 +206,14 @@ export default function Exercise({
           hidden={tab !== i}
         >
           <p>
-            {
+            {hints?.[i] ??
               [
                 "float64 で2関数を実装します。True の位置だけを参照し、出力と重みの順で返します。",
                 "PyTorch の関数に同じ形状の Q、K、V を渡す場合、is_causal=True で未来を遮断します。評価時は dropout_p=0 にします。",
                 "FlashAttention は小さな領域ごとに最大値と分母を更新し、全スコアをメモリに書き戻さずに V を集約します。",
-              ][i]
-            }
+              ][i]}
           </p>
-          {i === 1 && (
+          {!hints && i === 1 && (
             <pre>
               <code>
                 torch.nn.functional.scaled_dot_product_attention({" "}
@@ -211,7 +222,7 @@ export default function Exercise({
               </code>
             </pre>
           )}
-          {i === 2 && (
+          {!hints && i === 2 && (
             <p>
               まず <span className="q">Q</span> の行を固定します。次に{" "}
               <span className="k">K</span> と <span className="v">V</span>{" "}

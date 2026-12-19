@@ -1,0 +1,214 @@
+{
+  "questions": [
+    {
+      "id": "d1-0",
+      "moduleId": "M1-AUTOGRAD",
+      "prompt": "x を2倍し、さらに3倍にすると傾きは？",
+      "choices": ["5", "6"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d1-1",
+      "moduleId": "M1-AUTOGRAD",
+      "prompt": "x の二乗を x=4 で微分すると？",
+      "choices": ["8", "16"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d1-2",
+      "moduleId": "M1-AUTOGRAD",
+      "prompt": "同じ入力への勾配はどう統合する？",
+      "choices": ["最後で上書き", "足す"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d1-3",
+      "moduleId": "M1-AUTOGRAD",
+      "prompt": "逆向きに進むのはどこから？",
+      "choices": ["出力", "入力"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d2-0",
+      "moduleId": "M2-BPE",
+      "prompt": "バイト一つが持つ値は何通り？",
+      "choices": ["256", "128"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d2-1",
+      "moduleId": "M2-BPE",
+      "prompt": "頻出の二つの記号を一つにすると系列は？",
+      "choices": ["長くなる", "短くなる"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d2-2",
+      "moduleId": "M2-BPE",
+      "prompt": "UTF-8 は全ての文字が同じ長さ？",
+      "choices": ["異なる", "同じ"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d3-0",
+      "moduleId": "M3-ATTN",
+      "prompt": "問い合わせと照合する表は？",
+      "choices": ["索引", "値"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d3-1",
+      "moduleId": "M3-ATTN",
+      "prompt": "未来の語を参照しないために使うのは？",
+      "choices": ["重み共有", "因果マスク"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d3-2",
+      "moduleId": "M3-ATTN",
+      "prompt": "確率に直した一行の和は？",
+      "choices": ["1", "0"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d3-3",
+      "moduleId": "M3-ATTN",
+      "prompt": "幅16の内積を何で割る？",
+      "choices": ["16", "4"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d4-0",
+      "moduleId": "M4-GPT",
+      "prompt": "複数の位置をまたいで情報を集めるのは？",
+      "choices": ["位置ごとの MLP", "注意機構"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d4-1",
+      "moduleId": "M4-GPT",
+      "prompt": "幅64を8組に分けた幅は？",
+      "choices": ["8", "16"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d4-2",
+      "moduleId": "M4-GPT",
+      "prompt": "入力をそのまま加える経路は？",
+      "choices": ["埋め込み", "残差接続"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d4-3",
+      "moduleId": "M4-GPT",
+      "prompt": "入力と出力の表を共有すると重みは？",
+      "choices": ["減る", "増える"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d5-0",
+      "moduleId": "M5-TRAIN",
+      "prompt": "学習率を急に大きくすると？",
+      "choices": ["発散しうる", "必ず収束する"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d5-1",
+      "moduleId": "M5-TRAIN",
+      "prompt": "未知データでの性能を測るには？",
+      "choices": ["直前に覚えた文", "学習に使わない文"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d5-2",
+      "moduleId": "M5-TRAIN",
+      "prompt": "勾配の長さを制限する処理は？",
+      "choices": ["クリッピング", "符号化"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d5-3",
+      "moduleId": "M5-TRAIN",
+      "prompt": "移動平均の初期偏りを補正するのは？",
+      "choices": ["単純な固定幅の勾配降下", "Adam"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d6-0",
+      "moduleId": "M6-SAMPLE",
+      "prompt": "候補の順位を保ち確率を平らにするには？",
+      "choices": ["温度を上げる", "温度を下げる"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d6-1",
+      "moduleId": "M6-SAMPLE",
+      "prompt": "上位 k 件を残す手続きは？",
+      "choices": ["top-p", "top-k"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d6-2",
+      "moduleId": "M6-SAMPLE",
+      "prompt": "KV を保存する利点は？",
+      "choices": ["過去の再計算を減らす", "重みが減る"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d6-3",
+      "moduleId": "M6-SAMPLE",
+      "prompt": "累積0.8以上を選ぶとき0.7と0.3なら？",
+      "choices": ["0.7だけ", "両方"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d7-0",
+      "moduleId": "M7-SCALE",
+      "prompt": "6ND で重みを2倍にすると？",
+      "choices": ["演算量は4倍", "演算量は2倍"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d7-1",
+      "moduleId": "M7-SCALE",
+      "prompt": "毎秒100演算で稼働率20%の実効速度は？",
+      "choices": ["毎秒20", "毎秒80"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d7-2",
+      "moduleId": "M7-SCALE",
+      "prompt": "2台が5時間動いた延べ時間は？",
+      "choices": ["2.5時間", "10時間"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d7-3",
+      "moduleId": "M7-SCALE",
+      "prompt": "1000個を各2バイトで保存すると？",
+      "choices": ["2000バイト", "500バイト"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d8-0",
+      "moduleId": "M8-EVAL",
+      "prompt": "標本数が増えると普通、標準誤差は？",
+      "choices": ["減る", "増える"],
+      "correctIndex": 0
+    },
+    {
+      "id": "d8-1",
+      "moduleId": "M8-EVAL",
+      "prompt": "同じ設問への回答の比較には？",
+      "choices": ["必ず対応なし", "対応あり"],
+      "correctIndex": 1
+    },
+    {
+      "id": "d8-2",
+      "moduleId": "M8-EVAL",
+      "prompt": "有意でない結果は同等性を証明する？",
+      "choices": ["しない", "する"],
+      "correctIndex": 0
+    }
+  ]
+}

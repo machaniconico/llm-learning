@@ -807,3 +807,197 @@ figure[data-figure-id="mask"] [data-figure-label] {
 [data-testid="math-steps"] li::marker {
   color: var(--color-accent);
 }
+.phase .eyebrow {
+  margin: 14px 0 3px;
+}
+.phase .node {
+  padding: 4px 10px;
+  color: var(--color-ink);
+}
+.phase .node:focus-visible,
+.phase .node:hover,
+.map-grid a:hover {
+  color: var(--color-accent);
+  background: var(--color-recessed);
+}
+.phase + nav {
+  margin-top: 16px;
+  padding-top: 10px;
+}
+.home .resume {
+  grid-template-columns: 1fr 34%;
+  padding: 22px 28px;
+}
+.home .resume img {
+  max-height: 190px;
+  margin: auto;
+  object-fit: contain;
+}
+.home .resume p {
+  margin-bottom: 14px;
+}
+.home .resume .row {
+  gap: 16px;
+}
+.roadmap .map-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.roadmap .map-grid a {
+  border-bottom: 0;
+  padding: 10px 4px;
+  gap: 8px;
+  font-size: 15px;
+}
+.map-grid small {
+  display: block;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+}
+.roadmap h2 {
+  margin: 20px 0 12px;
+}
+@media (max-width: 1010px) {
+  .roadmap .map-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home .resume {
+    grid-template-columns: 1fr;
+    padding: 16px;
+    margin: 14px 0;
+  }
+  .home .resume h2 {
+    font-size: 23px;
+  }
+  .home .resume .row {
+    gap: 10px;
+    font-size: 14px;
+  }
+  .roadmap .map-grid a {
+    padding: 6px 2px;
+    gap: 5px;
+    font-size: 14px;
+  }
+}
+@media (min-width: 641px) and (max-width: 1010px) {
+  .home .resume {
+    grid-template-columns: 1fr 30%;
+  }
+}
+@media (max-width: 640px) {
+  .home .resume img {
+    width: 25%;
+  }
+  .home .resume p {
+    margin-top: 18px;
+  }
+  .home h1 {
+    font-size: 24px;
+  }
+}
+.vignette {
+  display: grid;
+  grid-template-columns: minmax(155px, 48%) auto;
+  align-items: center;
+  gap: 1.4rem;
+  border-block: 1px solid var(--color-border);
+  padding-block: 1.25rem;
+}
+.vignette [data-figure-label] {
+  position: static;
+  display: block;
+  padding: 0;
+  color: var(--color-accent);
+  margin-bottom: 0.75rem;
+}
+.vignette img {
+  max-height: 290px;
+  object-fit: contain;
+}
+.vignette figcaption {
+  font-size: 16px;
+  margin: 0;
+}
+.series {
+  max-width: 540px;
+  margin: 24px auto;
+}
+.series svg {
+  width: 100%;
+}
+.series figcaption {
+  text-align: center;
+}
+.module-progress {
+  border-top: 1px solid var(--color-border);
+  padding: 12px 0;
+}
+.module-progress summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+[role="alert"] {
+  color: var(--color-warning);
+}
+.phase .node {
+  background: transparent;
+}
+.phase .node[aria-current="page"] {
+  background: var(--color-recessed);
+  color: var(--color-accent);
+}
+@media (max-width: 550px) {
+  .vignette {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .vignette img {
+    max-height: 210px;
+  }
+  .vignette figcaption {
+    font-size: 14px;
+  }
+}
+.token-stream {
+  max-height: 15rem;
+  overflow: auto;
+  gap: 4px;
+}
+.token-stream code {
+  background: var(--color-recessed);
+  padding: 3px 7px;
+}
+.decoded {
+  white-space: pre-wrap;
+}
+[data-testid="autograd-lab"] figure {
+  max-width: 540px;
+  margin-inline: auto;
+}
+.read-chart {
+  margin: 28px auto;
+  max-width: 540px;
+}
+.read-chart .series {
+  margin-bottom: 12px;
+}
+.read-chart label {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 16px 2px;
+  background: var(--color-recessed);
+  border-radius: 6px;
+  font-size: 14px;
+}
+.read-chart strong {
+  color: var(--color-value);
+  font-variant-numeric: tabular-nums;
+}
+.read-chart input[type="range"] {
+  padding: 0;
+  height: 36px;
+  cursor: pointer;
+  accent-color: var(--color-value);
+}

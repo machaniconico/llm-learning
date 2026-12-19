@@ -1,0 +1,85 @@
+{
+  "id": "m2-bpe",
+  "items": [
+    {
+      "id": "m2-q0",
+      "prompt": "初期語彙数は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "256"
+        },
+        {
+          "id": "opt-1",
+          "text": "255"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "0も含めて数えます。"
+    },
+    {
+      "id": "m2-q1",
+      "prompt": "同頻度の (2,8) と (2,3) はどちらが先？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "(2,8)"
+        },
+        {
+          "id": "opt-1",
+          "text": "(2,3)"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "右の番号を比べます。"
+    },
+    {
+      "id": "m2-q2",
+      "prompt": "abab を ab ごとにまとめた後の長さは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "3"
+        },
+        {
+          "id": "opt-1",
+          "text": "2"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "二つの組は重なりません。"
+    },
+    {
+      "id": "m2-q3",
+      "prompt": "復号で最後に行う処理は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "連結後に UTF-8 で読む"
+        },
+        {
+          "id": "opt-1",
+          "text": "各バイトを個別に文字へ変える"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "多バイト文字を壊さないためです。"
+    },
+    {
+      "id": "m2-q4",
+      "prompt": "語彙を倍にして幅を固定すると表は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "2倍"
+        },
+        {
+          "id": "opt-1",
+          "text": "4倍"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "行数だけが増えます。"
+    }
+  ]
+}

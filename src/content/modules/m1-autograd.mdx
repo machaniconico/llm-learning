@@ -1,0 +1,228 @@
+---
+id: "M1-AUTOGRAD"
+slug: "m1-autograd"
+revision: 1
+phase: 0
+title: "自動微分"
+titleEn: "Autograd"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M3-ATTN"]
+objectives:
+  [
+    { "id": "derive", "description": "勾配を計算する", "competency": "C1" },
+    {
+      "id": "implement",
+      "description": "演算ごとに値と親を記録し、親への寄与を加算する Value を作ります。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "数値差分と逆伝播をどう使い分けますか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m1-autograd" },
+    "debug":
+      {
+        "caseIds": ["case-01", "case-02", "case-03"],
+        "predictionRequired": true,
+      },
+    "estimate": { "drillIds": ["drill-0"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m1-autograd"] },
+  }
+labIds: ["m1-autograd"]
+sources:
+  [
+    {
+      "ref": "Baydin et al. (2018), Automatic Differentiation in Machine Learning",
+      "pointer": "§3　順方向と逆方向",
+    },
+    {
+      "ref": "Goodfellow et al. (2016), Deep Learning",
+      "pointer": "§6.5　逆伝播",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import { id, starterCode, hiddenTests } from "../exercises/m1-autograd.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+
+<section id="stage-intuition">
+
+## 01　つまみを動かすとどこが変わる？
+
+自動微分（Automatic differentiation）は、小さな計算ごとに変化の割合を記録し、それをつないで全体の傾きを求める方法です。
+
+例えば、一辺が a の正方形の面積に、長さ a、幅 1 の帯の面積を足します。つまみが一つなら前後を測って差を取れます。つまみが百万個なら、一つずつ動かすには二百万回の計算が必要です。そこで、計算を点と線で表す計算グラフ（Computational graph）を逆にたどります。
+
+<figure data-figure-id="m1-autograd-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m1-autograd-vignette.png")}
+    alt="力が隣の歯車に伝わる仕組み"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 1　考え方</strong>
+    歯車の回転のように変化が伝わります。途中で枝分かれしたら、それぞれの寄与を足し戻します。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="grad">g　勾配</button>
+
+<div data-testid="math-block" data-math-id="reuse-value">
+
+$$
+f(a)=a\cdot a+a
+$$
+
+<MathExplain
+  kind="reuse-value"
+  inputs='{"a":2}'
+  result='{"value":6}'
+  purpose="まず、面積を求める順番を決めましょう。"
+  steps="一辺を二回掛けて正方形を作ります。|帯の面積を一度だけ足します。"
+  example="一辺が2なら、2×2に2を足して @ です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="reuse-gradient">
+
+$$
+g=\frac{df}{da}=a+a+1
+$$
+
+<MathExplain
+  kind="reuse-gradient"
+  inputs='{"a":2}'
+  result='{"value":5}'
+  purpose="一辺をほんの少し伸ばしたときの増え方を調べます。"
+  steps="右端と上端に、一辺と同じ長さの細い帯が増えます。小さな角の重なりは伸び幅の二乗なので、傾きを取る極限で消えます。|最初の帯は幅が1なので、伸び幅の1倍だけ増えます。"
+  example="一辺が2なら、2＋2＋1で傾きは @。0.01だけ伸ばすと面積は約0.05増えます。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="central">
+
+$$
+g\simeq\frac{f(a+h)-f(a-h)}{2h}
+$$
+
+<MathExplain
+  kind="central"
+  inputs='{"a":2,"h":0.5}'
+  result='{"value":5}'
+  purpose="手で傾きを確かめ、プログラムの間違いを探します。"
+  steps="左右に同じ幅 h だけずらし、右の面積から左を引きます。|両端の距離は h の2倍なので、その距離で割ります。"
+  example="左右の面積は3.75と8.75。差を距離1で割ると @ です。一般の曲線では幅を変えて比較します。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m1-reuse-value"
+  kind="reuse-value"
+  variable="a"
+  settings={[1, 2, 3, 4]}
+  inputs={{}}
+  caption="一辺を左から1、2、3、4と伸ばしたときの面積です。"
+/>
+
+| 対象     | 形・個数 | 費用の目安            |
+| -------- | -------- | --------------------- |
+| 入力 a   | 1個      | 値と傾きを各1個       |
+| 演算の点 | N 個     | 逆向きに各辺を1回処理 |
+
+<Derive client:only="react" slug="m1-autograd" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+順伝播（Forward pass）で出力まで進み、逆伝播（Backward pass）で出力の傾き1を戻します。掛け算を一つ戻るたび、反対側の入力を掛けてください。曲面では横二方向の傾きを別々に読みます。
+
+<CourseLab client:only="react" slug="m1-autograd" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+演算ごとに値と親を記録し、親への寄与を加算する Value を作ります。
+
+```python
+left.grad += out.grad * right.data
+right.grad += out.grad * left.data
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      まず tanh が返す値 y を使います。親は入力の self です。親に戻す倍率は 1
+      から y の二乗を引いた値なので、y が 0 のときは 1、飽和して 1
+      に近いときはほぼ 0 です。
+    </li>
+    <li>
+      次に backward で、届いた傾き node.grad と倍率 slope
+      を掛けます。親の欄は加算して更新します。同じ親が左右に現れる掛け算で、片側の寄与が消えないか確認してください。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+枝が合流する点は、下流からの寄与が全部そろってから一度だけ処理します。tanh は出力を y とすると傾きが 1 から y の二乗を引いた値です。ReLU の折れ目は微分できないので差分検査から外します。
+
+<LessonDiagram
+  client:load
+  id="m1-reuse-gradient"
+  kind="reuse-gradient"
+  variable="a"
+  settings={[0, 1, 2, 3]}
+  inputs={{}}
+  caption="入力が左から0、1、2、3のときの傾き。入力が0でも帯の寄与が残ります。"
+/>
+
+<Debug client:load slug="m1-autograd" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Baydin et al. (2018), Automatic Differentiation in Machine Learning　§3　順方向と逆方向</li>
+<li>Goodfellow et al. (2016), Deep Learning　§6.5　逆伝播</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m1-autograd" />
+
+</section>

@@ -1,0 +1,227 @@
+---
+id: "M6-SAMPLE"
+slug: "m6-sampling-kvcache"
+revision: 1
+phase: 3
+title: "生成と記憶"
+titleEn: "Sampling & KV Cache"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M4-GPT"]
+objectives:
+  [
+    { "id": "derive", "description": "温度を計算する", "competency": "C1" },
+    {
+      "id": "implement",
+      "description": "一位置ずつ索引と値を追加し、全文を再計算した場合と各時点の点数を比較します。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "長い対話でも毎回全文を計算するべきでしょうか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m6-sampling-kvcache" },
+    "debug": { "caseIds": ["case-01", "case-02"], "predictionRequired": true },
+    "estimate": { "drillIds": ["drill-0"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m6-sampling-kvcache"] },
+  }
+labIds: ["m6-sampling-kvcache"]
+sources:
+  [
+    {
+      "ref": "Holtzman et al. (2020), The Curious Case of Neural Text Degeneration",
+      "pointer": "§3.1　累積確率で絞る方法",
+    },
+    {
+      "ref": "Shazeer (2019), Fast Transformer Decoding",
+      "pointer": "§2.2　複数ヘッドと生成",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import {
+  id,
+  starterCode,
+  hiddenTests,
+} from "../exercises/m6-sampling-kvcache.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+
+<section id="stage-intuition">
+
+## 01　次の一語をどう選ぶ？
+
+温度調整（Temperature scaling）は、候補の点数を同じ正数で割り、選ばれやすさの差を変える操作です。
+
+一番高い候補をいつも選ぶと同じ続きに偏ります。点数（Logit）を確率に変え、その割合でくじを引けば、次点にも機会があります。生成を繰り返すと過去の文を読む費用も増えるので、既に計算した索引と値を保存する KV キャッシュ（KV cache）も調べます。
+
+<figure data-figure-id="m6-sampling-kvcache-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m6-sampling-kvcache-vignette.png")}
+    alt="器の中から一つの候補を選ぶ様子"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 6　考え方</strong>
+    器に入る候補の割合を変える操作と、候補の種類を減らす操作を分けます。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="temp">T　温度</button>
+
+<div data-testid="math-block" data-math-id="temperature">
+
+$$
+p_i=\frac{\exp(s_i/T)}{\sum_j\exp(s_j/T)}
+$$
+
+<MathExplain
+  kind="temperature"
+  inputs='{"scores":[2,0],"t":2}'
+  result='{"value":0.7310585786300049}'
+  purpose="正の温度 T のときに各候補の確率を求めます。"
+  steps="点数を温度で割り、指数関数に入れて正の数にします。|全部の和でそれぞれを割ると、合計が1になります。"
+  example="点数2と0を温度2で割ると1と0。指数は約2.718と1です。先頭は2.718を3.718で割って約 @ です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="positions">
+
+$$
+C=1+2+\cdots+t=\frac{t(t+1)}{2}
+$$
+
+<MathExplain
+  kind="positions"
+  inputs='{"t":4}'
+  result='{"value":10}'
+  purpose="過去も毎回計算し直す場合の処理位置を数えます。"
+  steps="最初は1か所で、一回ごとに1か所ずつ増えます。|逆順に書いた同じ列を足すと各組は t＋1。二列分なので最後に2で割ります。"
+  example="4回目までの合計は1＋2＋3＋4で @ か所です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="cached">
+
+$$
+C_{\rm cache}=t
+$$
+
+<MathExplain
+  kind="cached"
+  inputs='{"t":4}'
+  result='{"value":4}'
+  purpose="過去を保存したときに新たに計算する位置を数えます。"
+  steps="過去の索引と値は保持したままにします。|一回につき最新の位置だけを一つ追加します。"
+  example="4回なら新しい処理は @ か所です。過去の索引を読む費用は別に残ります。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m6-temperature"
+  kind="temperature"
+  variable="t"
+  settings={[0.5, 1, 2, 4]}
+  inputs={{ scores: [2, 0] }}
+  caption="温度を左から0.5、1、2、4にすると、先頭の確率は半分に近づきます。"
+/>
+
+| 対象       | 形・個数             | 費用の目安              |
+| ---------- | -------------------- | ----------------------- |
+| 確率       | 語彙数 V 個          | 正規化は V に比例       |
+| 保存する表 | 2 × 層数 × 長さ × 幅 | 各成分2 B ならさらに2倍 |
+
+<Derive client:only="react" slug="m6-sampling-kvcache" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+まず上位 k 個に絞り、合計が1になるよう割り直します。その後、確率の高い順に足して初めて p 以上になるところまで残し、もう一度割り直します。k が0なら最初の絞り込みを省きます。
+
+<CourseLab client:only="react" slug="m6-sampling-kvcache" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+一位置ずつ索引と値を追加し、全文を再計算した場合と各時点の点数を比較します。
+
+```python
+k_all = np.concatenate([past_k, k_now], axis=-2)
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      stop が 3 のとき、先頭から計算し直すなら開始位置は
+      0、前の計算が残っているなら 2 です。位置の表も同じ区間で切り出します。
+    </li>
+    <li>
+      鍵と値の配列は、組・時刻・成分の順です。古い配列の後に今回の分を
+      np.concatenate でつなぎます。時刻を表す軸の番号は 1
+      です。各層で別々に保存します。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+残した後の合計で割り直さないと、次の絞り込みに使う累積確率がずれます。また、計算位置が減っても保存領域が足りなければ速度は上がりません。
+
+<LessonDiagram
+  client:load
+  id="m6-positions"
+  kind="positions"
+  variable="t"
+  settings={[1, 2, 3, 4, 5]}
+  inputs={{}}
+  caption="保存しないときの累計処理位置。左から生成回数1〜5回です。"
+/>
+
+<Debug client:load slug="m6-sampling-kvcache" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Holtzman et al. (2020), The Curious Case of Neural Text Degeneration　§3.1　累積確率で絞る方法</li>
+<li>Shazeer (2019), Fast Transformer Decoding　§2.2　複数ヘッドと生成</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m6-sampling-kvcache" />
+
+</section>

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { useStore } from "@nanostores/react";
 import { Download } from "lucide-react";
-import { db, $reviewQueue, $progress, empty } from "../stores/session";
+import { db, $reviewQueue, $overview, empty } from "../stores/session";
 import {
   exportAllData,
   importAllData,
@@ -10,62 +10,75 @@ import {
 } from "../persistence/backup";
 import { keyToRating, reviewCard, type SrsCard } from "../domain/srs/scheduler";
 import { evaluateLadder, DAY_MS } from "../domain/progress/mastery-fsm";
-import { items } from "../content/quizzes/m3-attention.json";
-import { lesson } from "../paths";
+import { reviewItems as items } from "./course-content";
+import { course } from "../domain/curriculum/course";
+import { lesson, pathFor } from "../paths";
 export function Progress() {
   const [result, set] = useState<ImportResult>(),
-    progress = useStore($progress);
-  const { missing } = evaluateLadder(progress?.ladder ?? empty);
+    { rows } = useStore($overview, { ssr: "initial" });
   return (
     <>
       <h1>学習の進捗</h1>
-      <h2>M3　Attention</h2>
-      <div data-radius="panel" className="panel">
-        <strong>達成項目　{6 - missing.length} / 6</strong>
-        <ul>
-          {missing.map((k) => (
-            <li key={k}>
-              <a
-                href={
-                  lesson +
-                  "#stage-" +
-                  {
-                    derive: "derive",
-                    implement: "implement",
-                    debug: "break",
-                    estimate: "estimate-defend",
-                    defend: "estimate-defend",
-                    quiz: "estimate-defend",
-                  }[k]
-                }
-              >
-                {
-                  {
-                    derive: "導出",
-                    implement: "実装",
-                    debug: "診断",
-                    estimate: "見積もり",
-                    defend: "設計の説明",
-                    quiz: "理解度チェック",
-                  }[k]
-                }
-                に進む
-              </a>
-            </li>
-          ))}
-        </ul>
-        {progress?.enteredAtMs != null && (
-          <p>
-            {progress.state} · 次の再テストは{" "}
-            {new Date(
-              progress.enteredAtMs +
-                (progress.state === "passed" ? 7 : 30) * DAY_MS,
-            ).toLocaleDateString("ja-JP")}{" "}
-            から。
-            <a href={lesson + "#stage-estimate-defend"}>理解度チェックへ</a>
-          </p>
-        )}
-      </div>
+      {course.map((m) => {
+        const progress = rows.find((row) => row.moduleId === m.id);
+        const { missing } = evaluateLadder(progress?.ladder ?? empty);
+        const lesson = pathFor("learn/" + m.slug);
+        return (
+          <details className="module-progress" key={m.id} open={!!progress}>
+            <summary>
+              M{m.number}　{m.title}　{6 - missing.length} / 6
+            </summary>
+            <div data-radius="panel" className="panel">
+              <strong>達成項目　{6 - missing.length} / 6</strong>
+              <ul>
+                {missing.map((k) => (
+                  <li key={k}>
+                    <a
+                      href={
+                        lesson +
+                        "#stage-" +
+                        {
+                          derive: "derive",
+                          implement: "implement",
+                          debug: "break",
+                          estimate: "estimate-defend",
+                          defend: "estimate-defend",
+                          quiz: "estimate-defend",
+                        }[k]
+                      }
+                    >
+                      {
+                        {
+                          derive: "導出",
+                          implement: "実装",
+                          debug: "診断",
+                          estimate: "見積もり",
+                          defend: "設計の説明",
+                          quiz: "理解度チェック",
+                        }[k]
+                      }
+                      に進む
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              {progress?.enteredAtMs != null && (
+                <p>
+                  {progress.state} · 次の再テストは{" "}
+                  {new Date(
+                    progress.enteredAtMs +
+                      (progress.state === "passed" ? 7 : 30) * DAY_MS,
+                  ).toLocaleDateString("ja-JP")}{" "}
+                  から。
+                  <a href={lesson + "#stage-estimate-defend"}>
+                    理解度チェックへ
+                  </a>
+                </p>
+              )}
+            </div>
+          </details>
+        );
+      })}
       <h2>バックアップ</h2>
       <p>
         学習記録はこのブラウザー内に保存されます。別の端末へ移すには JSON

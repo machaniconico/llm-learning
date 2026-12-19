@@ -1,0 +1,230 @@
+---
+id: "M7-SCALE"
+slug: "m7-scaling-estimation"
+revision: 1
+phase: 4
+title: "規模と予算"
+titleEn: "Scaling & Estimation"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M5-TRAIN", "M6-SAMPLE"]
+objectives:
+  [
+    { "id": "derive", "description": "演算量を計算する", "competency": "C1" },
+    {
+      "id": "implement",
+      "description": "計算量と延べ GPU 時間を求め、実測の点からべき指数と切片を求めます。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "予算を守るため本番前にどんな計測をしますか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m7-scaling-estimation" },
+    "debug": { "caseIds": ["case-01", "case-02"], "predictionRequired": true },
+    "estimate": { "drillIds": ["drill-0"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m7-scaling-estimation"] },
+  }
+labIds: ["m7-scaling-estimation"]
+sources:
+  [
+    {
+      "ref": "Kaplan et al. (2020), Scaling Laws for Neural Language Models",
+      "pointer": "§2・§3　計算量と経験則",
+    },
+    {
+      "ref": "Hoffmann et al. (2022), Training Compute-Optimal Large Language Models",
+      "pointer": "§3　計算予算の配分",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import {
+  id,
+  starterCode,
+  hiddenTests,
+} from "../exercises/m7-scaling-estimation.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+import Fermi from "../../components/Fermi";
+
+<section id="stage-intuition">
+
+## 01　一晩で学習は終わる？
+
+規模則（Scaling law）は、モデルやデータの量と、測定した損失などの関係を近似する経験則です。
+
+パラメータ数だけで学習時間は決まりません。同じ重みをどれだけの文章で更新するかと、装置の能力を何割使えるかも必要です。ここでは主に密な行列積を使うモデルを対象に概算します。
+
+<figure data-figure-id="m7-scaling-estimation-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m7-scaling-estimation-vignette.png")}
+    alt="二つの重さを天秤で量る様子"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 7　考え方</strong>
+    使える時間と必要な計算を同じ単位にそろえて比べます。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="work">C　演算量</button>
+
+<div data-testid="math-block" data-math-id="flops">
+
+$$
+C\simeq6ND
+$$
+
+<MathExplain
+  kind="flops"
+  inputs='{"n":10,"d":4}'
+  result='{"value":240}'
+  purpose="学習中に必要な掛け算と足し算の回数を見積もります。"
+  steps="重み一つとトークン一つにつき、順方向で掛けて足す2演算、逆方向で入力側と重み側の計4演算とみなします。|合計6に重みの個数 N とトークンの総数 D を掛けます。"
+  example="重み10個に4トークンなら、6×10×4で約 @ 演算です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="gpu-time">
+
+$$
+H=\frac{C}{P u\cdot3600}
+$$
+
+<MathExplain
+  kind="gpu-time"
+  inputs='{"work":7200,"speed":4,"u":0.5}'
+  result='{"value":1}'
+  purpose="仕事の量を GPU 一台ぶんの時間に換算します。"
+  steps="毎秒の最大演算数 P に実際に使える割合 u を掛けます。|演算量をその速さで割ると秒です。さらに3600で割って時間にします。"
+  example="仮に毎秒4演算の半分しか使えなければ毎秒2演算。7200演算は3600秒で @ 時間です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="parallel">
+
+$$
+t=H/G
+$$
+
+<MathExplain
+  kind="parallel"
+  inputs='{"hours":12,"gpus":3}'
+  result='{"value":4}'
+  purpose="同じ能力の G 台で均等に分担したときの経過時間を求めます。"
+  steps="必要な延べ時間を先に出しておきます。|台数で割ります。通信の待ち時間は稼働率に含めます。"
+  example="延べ12時間を3台で分けると @ 時間です。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m7-flops"
+  kind="flops"
+  variable="n"
+  settings={[1, 2, 3, 4]}
+  inputs={{ d: 4 }}
+  caption="トークン数4のまま重みを1〜4個に増やしたときの演算数です。"
+/>
+
+| 対象 | 形・個数   | 費用の目安      |
+| ---- | ---------- | --------------- |
+| 重み | N 個       | 各2 B なら 2N B |
+| 訓練 | D トークン | 約 6ND 演算     |
+
+<Derive client:only="react" slug="m7-scaling-estimation" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+横軸と縦軸の自然対数を取って直線を当てます。両方の平均を引き、ずれの積の和を横軸のずれの二乗和で割った傾きが、元の尺度でのべき指数です。測った範囲を超える予測には慎重になりましょう。
+
+<CourseLab client:only="react" slug="m7-scaling-estimation" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+計算量と延べ GPU 時間を求め、実測の点からべき指数と切片を求めます。
+
+```python
+x = np.log(params)
+x = x - x.mean()
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      重み 2 個でトークン 3 個を処理するなら、各組で 6 演算として合計 36
+      演算です。実効性能が毎秒 2 演算なら 18 秒です。時間単位に直すときは 3600
+      で割ります。
+    </li>
+    <li>
+      べき乗を直線として扱うため、両軸の対数を取ります。中心からのずれ dx と dy
+      を点ごとに掛け、総和を dx の二乗の総和で割ります。結果が傾き exponent
+      です。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+一兆は10の12乗です。毎秒の演算数の単位に注意します。長い系列では位置どうしの比較が増え、重みだけに着目した概算から外れます。
+
+<LessonDiagram
+  client:load
+  id="m7-gpu-time"
+  kind="gpu-time"
+  variable="u"
+  settings={[0.2, 0.4, 0.6, 0.8]}
+  inputs={{ speed: 4, work: 7200 }}
+  caption="最大毎秒4演算で7200演算する延べ時間。稼働率は左から20、40、60、80%です。"
+/>
+
+<Debug client:load slug="m7-scaling-estimation" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Kaplan et al. (2020), Scaling Laws for Neural Language Models　§2・§3　計算量と経験則</li>
+<li>Hoffmann et al. (2022), Training Compute-Optimal Large Language Models　§3　計算予算の配分</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m7-scaling-estimation" />
+<Fermi client:only="react" />
+</section>

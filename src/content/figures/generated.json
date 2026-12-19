@@ -18,6 +18,78 @@
       "sha256": "593e9de6ed325ba426d875ec27b49d6f0bf5b769de20c047d274df340262a1d8",
       "kind": "conceptual",
       "alt": "左から猫、魚、青枠の虫眼鏡の3枚は見える。右の3枚には鍵がかかり、未来の情報は読めない。"
+    },
+    {
+      "id": "m1-autograd-vignette",
+      "file": "figures/m1-autograd-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, chains of influence: one cobalt gear on left meshes with a larger teal central gear, which drives two smaller amber gears on the right. TOP RIGHT quadrant, merging frequent pairs: show two separated interlocking cobalt and amber puzzle blocks on left, and the same two colors of blocks joined snugly into one pair on the right. BOTTOM LEFT quadrant, stacked operations: exploded vertical stack of three slim teal, cobalt and amber translucent square plates with rounded corners, aligned vertically with a gap between each, fine guides. BOTTOM RIGHT quadrant, finding a training bug: a small brass magnifying glass above a loop of linked turquoise chain with one clearly open red link on the right. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels.",
+      "model": "image_gen",
+      "sha256": "b514654172cfb6e756c5599629f0cd6cd5a1476502f33d5ce20077675546508a",
+      "kind": "conceptual",
+      "alt": "力が隣の歯車に伝わる仕組み"
+    },
+    {
+      "id": "m2-bpe-vignette",
+      "file": "figures/m2-bpe-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, chains of influence: one cobalt gear on left meshes with a larger teal central gear, which drives two smaller amber gears on the right. TOP RIGHT quadrant, merging frequent pairs: show two separated interlocking cobalt and amber puzzle blocks on left, and the same two colors of blocks joined snugly into one pair on the right. BOTTOM LEFT quadrant, stacked operations: exploded vertical stack of three slim teal, cobalt and amber translucent square plates with rounded corners, aligned vertically with a gap between each, fine guides. BOTTOM RIGHT quadrant, finding a training bug: a small brass magnifying glass above a loop of linked turquoise chain with one clearly open red link on the right. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels.",
+      "model": "image_gen",
+      "sha256": "4905d3bbe33fd3d0c094e8ba74944b35665844ea99a10f01509aa8b67499aebd",
+      "kind": "conceptual",
+      "alt": "隣り合う部品をはめて大きな一組を作るパズル"
+    },
+    {
+      "id": "m4-transformer-gpt-vignette",
+      "file": "figures/m4-transformer-gpt-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, chains of influence: one cobalt gear on left meshes with a larger teal central gear, which drives two smaller amber gears on the right. TOP RIGHT quadrant, merging frequent pairs: show two separated interlocking cobalt and amber puzzle blocks on left, and the same two colors of blocks joined snugly into one pair on the right. BOTTOM LEFT quadrant, stacked operations: exploded vertical stack of three slim teal, cobalt and amber translucent square plates with rounded corners, aligned vertically with a gap between each, fine guides. BOTTOM RIGHT quadrant, finding a training bug: a small brass magnifying glass above a loop of linked turquoise chain with one clearly open red link on the right. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels.",
+      "model": "image_gen",
+      "sha256": "bd414f0ce0b5d4a0b2d46fb0f6b6b5468789c45cdf0e51e3774c065e2b56c1cc",
+      "kind": "conceptual",
+      "alt": "層を重ねて一つの模型を作る様子"
+    },
+    {
+      "id": "m5-training-bugzoo-vignette",
+      "file": "figures/m5-training-bugzoo-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, chains of influence: one cobalt gear on left meshes with a larger teal central gear, which drives two smaller amber gears on the right. TOP RIGHT quadrant, merging frequent pairs: show two separated interlocking cobalt and amber puzzle blocks on left, and the same two colors of blocks joined snugly into one pair on the right. BOTTOM LEFT quadrant, stacked operations: exploded vertical stack of three slim teal, cobalt and amber translucent square plates with rounded corners, aligned vertically with a gap between each, fine guides. BOTTOM RIGHT quadrant, finding a training bug: a small brass magnifying glass above a loop of linked turquoise chain with one clearly open red link on the right. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels.",
+      "model": "image_gen",
+      "sha256": "1fa85de215f5a49929770857af29e0e5f2252de3cf93fcae9f1a91563b68b83e",
+      "kind": "conceptual",
+      "alt": "虫眼鏡で鎖の異常を探す様子"
+    },
+    {
+      "id": "m6-sampling-kvcache-vignette",
+      "file": "figures/m6-sampling-kvcache-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, weighted random sampling: a low transparent round glass bowl full of many cobalt balls, a few teal balls, and only two amber balls. One open small brass scoop holds a blue ball above the bowl. TOP RIGHT quadrant, balancing a training budget: beautiful tabletop brass balance scale, left tray with a slim stack of blue microchips, right tray with a stack of teal data cards. BOTTOM LEFT quadrant, paired evaluation: two parallel vertical columns of colored round counters as if on a game board. Each horizontal pair rests on its own small cream rectangular tile for side-by-side comparison. One row both cobalt, next row teal and amber, next row both amber, last row both cobalt. BOTTOM RIGHT quadrant, experiment report: a cobalt clipboard with a plain cream sheet, two small physical cutout blue and teal square paper samples pinned on paper, beside it a gold pencil and a tiny brass stopwatch. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels. No graphs.",
+      "model": "image_gen",
+      "sha256": "889a409a2023990d874df144425cea3f21aa250a609a2029d35f00e2f24de923",
+      "kind": "conceptual",
+      "alt": "器の中から一つの候補を選ぶ様子"
+    },
+    {
+      "id": "m7-scaling-estimation-vignette",
+      "file": "figures/m7-scaling-estimation-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, weighted random sampling: a low transparent round glass bowl full of many cobalt balls, a few teal balls, and only two amber balls. One open small brass scoop holds a blue ball above the bowl. TOP RIGHT quadrant, balancing a training budget: beautiful tabletop brass balance scale, left tray with a slim stack of blue microchips, right tray with a stack of teal data cards. BOTTOM LEFT quadrant, paired evaluation: two parallel vertical columns of colored round counters as if on a game board. Each horizontal pair rests on its own small cream rectangular tile for side-by-side comparison. One row both cobalt, next row teal and amber, next row both amber, last row both cobalt. BOTTOM RIGHT quadrant, experiment report: a cobalt clipboard with a plain cream sheet, two small physical cutout blue and teal square paper samples pinned on paper, beside it a gold pencil and a tiny brass stopwatch. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels. No graphs.",
+      "model": "image_gen",
+      "sha256": "f21926de5f7cd7cdc2c5b9a694183459a80f793374db8149872a9303229520f9",
+      "kind": "conceptual",
+      "alt": "二つの重さを天秤で量る様子"
+    },
+    {
+      "id": "m8-eval-statistics-vignette",
+      "file": "figures/m8-eval-statistics-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, weighted random sampling: a low transparent round glass bowl full of many cobalt balls, a few teal balls, and only two amber balls. One open small brass scoop holds a blue ball above the bowl. TOP RIGHT quadrant, balancing a training budget: beautiful tabletop brass balance scale, left tray with a slim stack of blue microchips, right tray with a stack of teal data cards. BOTTOM LEFT quadrant, paired evaluation: two parallel vertical columns of colored round counters as if on a game board. Each horizontal pair rests on its own small cream rectangular tile for side-by-side comparison. One row both cobalt, next row teal and amber, next row both amber, last row both cobalt. BOTTOM RIGHT quadrant, experiment report: a cobalt clipboard with a plain cream sheet, two small physical cutout blue and teal square paper samples pinned on paper, beside it a gold pencil and a tiny brass stopwatch. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels. No graphs.",
+      "model": "image_gen",
+      "sha256": "126d9f9cb8d1ce3108e5daa0d124d9b1afab5e2e17502ac5bae972ee09f6f827",
+      "kind": "conceptual",
+      "alt": "同じ項目に対応する二組のカウンター"
+    },
+    {
+      "id": "mini-capstone-vignette",
+      "file": "figures/mini-capstone-vignette.png",
+      "prompt": "Landscape format 3:2 illustration plate for a Japanese introductory engineering textbook. Exactly four equally sized self-contained vignettes, carefully centered in an invisible 2 by 2 grid. Each quadrant will be displayed on its own, so leave wide clear margins around each central motif on all four sides of each quadrant. No visible divider lines. Minimal warm ivory paper background. Beautiful, restrained fine navy ink contours, tiny hatchwork and a little paper grain. Precise isometric drawing with flat cobalt, teal and amber watercolor fills. No text, symbols, letters, numbers, labels, captions, equations, rulers or icons anywhere.\nTOP LEFT quadrant, weighted random sampling: a low transparent round glass bowl full of many cobalt balls, a few teal balls, and only two amber balls. One open small brass scoop holds a blue ball above the bowl. TOP RIGHT quadrant, balancing a training budget: beautiful tabletop brass balance scale, left tray with a slim stack of blue microchips, right tray with a stack of teal data cards. BOTTOM LEFT quadrant, paired evaluation: two parallel vertical columns of colored round counters as if on a game board. Each horizontal pair rests on its own small cream rectangular tile for side-by-side comparison. One row both cobalt, next row teal and amber, next row both amber, last row both cobalt. BOTTOM RIGHT quadrant, experiment report: a cobalt clipboard with a plain cream sheet, two small physical cutout blue and teal square paper samples pinned on paper, beside it a gold pencil and a tiny brass stopwatch. All four drawings are independent. Balanced 2x2 arrangement. No visible gutters or borders, neutral empty ivory space delineates panels. No graphs.",
+      "model": "image_gen",
+      "sha256": "12dd028d914456f95ef0af6f10e1db0b7b336b3d93297f60fa1bc582c8cc19a9",
+      "kind": "conceptual",
+      "alt": "実験結果を記録するクリップボード"
     }
   ]
 }

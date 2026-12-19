@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "symbols": [
+    {
+      "id": "grad",
+      "latex": "g",
+      "name": "勾配",
+      "nameEn": "Gradient",
+      "shape": "入力と同じ形",
+      "definition": "各入力を少し増やしたとき、出力がどの割合で増えるかを並べたもの。",
+      "firstDefinedIn": "M1-AUTOGRAD"
+    },
+    {
+      "id": "vocab",
+      "latex": "V",
+      "name": "語彙数",
+      "nameEn": "Vocabulary size",
+      "shape": "正の整数",
+      "definition": "符号化で使える記号の総数。この章の V は注意機構の値行列と区別します。",
+      "firstDefinedIn": "M2-BPE"
+    },
+    {
+      "id": "head",
+      "latex": "d_h",
+      "name": "ヘッド幅",
+      "nameEn": "Head dimension",
+      "shape": "d ÷ h",
+      "definition": "注意機構の幅を並列の読み取り役に均等に分けた幅。",
+      "firstDefinedIn": "M4-GPT"
+    },
+    {
+      "id": "eta",
+      "latex": "\\eta",
+      "name": "学習率",
+      "nameEn": "Learning rate",
+      "shape": "正の実数または0",
+      "definition": "重みを一回にどれだけ動かすかを調整する係数。",
+      "firstDefinedIn": "M5-TRAIN"
+    },
+    {
+      "id": "temp",
+      "latex": "T",
+      "name": "温度",
+      "nameEn": "Temperature",
+      "shape": "非負の実数",
+      "definition": "小さいほど最大の点数の候補に集中します。0では最大の候補を一つ選びます。",
+      "firstDefinedIn": "M6-SAMPLE"
+    },
+    {
+      "id": "work",
+      "latex": "C",
+      "name": "演算量",
+      "nameEn": "Compute",
+      "shape": "FLOP",
+      "definition": "浮動小数点の掛け算と足し算をそれぞれ一回として数えた仕事の量。",
+      "firstDefinedIn": "M7-SCALE"
+    },
+    {
+      "id": "SE",
+      "latex": "SE",
+      "name": "正答率の標準誤差",
+      "nameEn": "Standard error of accuracy",
+      "shape": "確率と同じ尺度",
+      "definition": "独立な正誤問題の正答率のばらつきを推定します。",
+      "firstDefinedIn": "M8-EVAL"
+    }
+  ]
+}

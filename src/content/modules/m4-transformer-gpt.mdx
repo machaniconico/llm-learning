@@ -1,0 +1,231 @@
+---
+id: "M4-GPT"
+slug: "m4-transformer-gpt"
+revision: 1
+phase: 2
+title: "GPT の構造"
+titleEn: "Transformer Block & GPT"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M1-AUTOGRAD", "M2-BPE"]
+objectives:
+  [
+    { "id": "derive", "description": "ヘッド幅を計算する", "competency": "C1" },
+    {
+      "id": "implement",
+      "description": "各層の正規化、注意、MLP、出力の順に実装し、正解の負の対数確率を平均します。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "重みを共有するかどうかを何で決めますか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m4-transformer-gpt" },
+    "debug": { "caseIds": ["case-01", "case-02"], "predictionRequired": true },
+    "estimate": { "drillIds": ["drill-0"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m4-transformer-gpt"] },
+  }
+labIds: ["m4-transformer-gpt"]
+sources:
+  [
+    {
+      "ref": "Vaswani et al. (2017), Attention Is All You Need",
+      "pointer": "§3.3・§3.4　中間層と埋め込み",
+    },
+    {
+      "ref": "Ba et al. (2016), Layer Normalization",
+      "pointer": "§3　層ごとの正規化",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import {
+  id,
+  starterCode,
+  hiddenTests,
+} from "../exercises/m4-transformer-gpt.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+
+<section id="stage-intuition">
+
+## 01　層を重ねても入力を残すには？
+
+残差接続（Residual connection）は、一連の処理の出力に、その処理に入る前の入力を足す経路です。
+
+前の段の内容を毎回置き換えると、小さな修正のためにも元の情報を作り直します。そこで修正分だけを計算します。GPT では単語と位置の表を足した後、ほかの位置を読む処理と、一つの位置の特徴を混ぜる多層パーセプトロン（MLP）を交互に通します。
+
+<figure data-figure-id="m4-transformer-gpt-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m4-transformer-gpt-vignette.png")}
+    alt="層を重ねて一つの模型を作る様子"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 4　考え方</strong>
+    下の段の情報に各段が修正分を載せます。受け渡す表の幅は変えません。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="head">d_h　ヘッド幅</button>
+
+<div data-testid="math-block" data-math-id="split">
+
+$$
+d_h=d/h
+$$
+
+<MathExplain
+  kind="split"
+  inputs='{"d":8,"h":2}'
+  result='{"value":4}'
+  purpose="注意機構で一つの読み取り役に渡す幅を決めます。"
+  steps="特徴の総数 d と役の数 h を決めます。|各役が同じ幅を使えるように割り切れるか確認します。"
+  example="特徴8個を2組に分けると、各組 @ 個です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="residual">
+
+$$
+y=x+F(x)
+$$
+
+<MathExplain
+  kind="residual"
+  inputs='{"x":3,"f":-1}'
+  result='{"value":2}'
+  purpose="処理した後も元の入力を直接届けます。"
+  steps="関数 F で入力に対する修正分を作ります。|同じ位置の数字どうしを足します。"
+  example="元の数が3、修正がマイナス1なら、結果は @ です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="surprise">
+
+$$
+\ell=-\ln p
+$$
+
+<MathExplain
+  kind="surprise"
+  inputs='{"p":0.5}'
+  result='{"value":0.6931471805599453}'
+  purpose="正解に割り当てた確率から、予測の悪さを測ります。"
+  steps="正解の確率 p を取り出し、自然対数を取ります。|確率が1以下なら対数は0以下なので符号を反転します。"
+  example="二択で半々なら、損失は約 @。正解に確率1を置けば0になります。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m4-split"
+  kind="split"
+  variable="h"
+  settings={[1, 2, 4, 8]}
+  inputs={{ d: 8 }}
+  caption="幅8を左から1、2、4、8組に分割したときの各組の幅です。"
+/>
+
+| 対象           | 形・個数        | 費用の目安        |
+| -------------- | --------------- | ----------------- |
+| 単語の表       | 語彙数 V × 幅 d | Vd 個             |
+| 中間層         | d → 4d → d      | 行列だけで 8d² 個 |
+| 注意の重み行列 | d × d が4枚     | 4d² 個            |
+
+<Derive client:only="react" slug="m4-transformer-gpt" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+入力の個数 B、系列長 T、幅 d の順に表を追います。入力の埋め込みと出力の重みを共有する設定（Weight tying）を外すと、何個増えるか予想してください。
+
+<CourseLab client:only="react" slug="m4-transformer-gpt" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+各層の正規化、注意、MLP、出力の順に実装し、正解の負の対数確率を平均します。
+
+```python
+logits = x @ params['wte'].T
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      長さ3の文なら、位置0で見てよいのは列0だけ、位置1では列0と1です。行より大きい列に
+      np.where で負の無限大を入れ、指数を取ると確率は0になります。
+    </li>
+    <li>
+      注意の出力を足した後の x を _mlp に渡します。その出力も x
+      に足してから次の層へ進みます。
+    </li>
+    <li>
+      損失には各行で正解の列だけを使います。行番号の配列と labels で z
+      を取り出し、各行の logsum から引いて平均してください。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+層正規化（Layer normalization）は各位置の特徴から平均を引き、分散に小さな正数を足したものの平方根で割って倍率と移動量を適用します。処理の前か後かで信号の経路が変わります。結果を見る前に予想を記録しましょう。
+
+<LessonDiagram
+  client:load
+  id="m4-surprise"
+  kind="surprise"
+  variable="p"
+  settings={[0.1, 0.3, 0.5, 0.9]}
+  inputs={{}}
+  caption="正解の確率が左から0.1、0.3、0.5、0.9と増えるほど損失は下がります。"
+/>
+
+<Debug client:load slug="m4-transformer-gpt" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Vaswani et al. (2017), Attention Is All You Need　§3.3・§3.4　中間層と埋め込み</li>
+<li>Ba et al. (2016), Layer Normalization　§3　層ごとの正規化</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m4-transformer-gpt" />
+
+</section>

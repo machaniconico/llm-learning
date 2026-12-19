@@ -1,0 +1,224 @@
+---
+id: "M2-BPE"
+slug: "m2-bpe"
+revision: 1
+phase: 0
+title: "語彙の作り方"
+titleEn: "Byte-level BPE"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M3-ATTN"]
+objectives:
+  [
+    { "id": "derive", "description": "語彙数を計算する", "competency": "C1" },
+    {
+      "id": "implement",
+      "description": "学習時に組の頻度を数え、符号化では学習済みの順位を守り、復号では元のバイトへ戻します。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "語彙を増やす判断には何を測りますか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m2-bpe" },
+    "debug": { "caseIds": ["case-01", "case-02"], "predictionRequired": true },
+    "estimate": { "drillIds": ["drill-0", "drill-1"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m2-bpe"] },
+  }
+labIds: ["m2-bpe"]
+sources:
+  [
+    {
+      "ref": "Sennrich et al. (2016), Neural Machine Translation of Rare Words with Subword Units",
+      "pointer": "§3.2　結合規則",
+    },
+    {
+      "ref": "Kudo and Richardson (2018), SentencePiece",
+      "pointer": "§3.4　正規化",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import { id, starterCode, hiddenTests } from "../exercises/m2-bpe.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+
+<section id="stage-intuition">
+
+## 01　初めて見る文字をどう残す？
+
+バイト対符号化（Byte pair encoding）は、隣り合う記号のうち、よく現れる組を一つの新しい記号にまとめる方法です。
+
+知らない単語を全部同じ番号にすると復元できません。そこで文章を UTF-8 のバイト列にしてから始めます。1バイトは0から255までの整数です。例えば abab は 97、98、97、98。97と98の組が2回出るので、まとめると256、256になります。
+
+<figure data-figure-id="m2-bpe-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m2-bpe-vignette.png")}
+    alt="隣り合う部品をはめて大きな一組を作るパズル"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 2　考え方</strong>
+    二つをはめた部品にも新しい番号を振ります。分解の手順を残せば、元の部品に戻せます。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="vocab">V　語彙数</button>
+
+<div data-testid="math-block" data-math-id="vocabulary">
+
+$$
+V=256+m
+$$
+
+<MathExplain
+  kind="vocabulary"
+  inputs='{"text":"abab","merges":1}'
+  result='{"value":257}'
+  purpose="結合を覚えた後、何種類の番号が使えるか数えます。"
+  steps="最初の256種類はそのまま残します。|実際に行えた結合回数 m だけ新しい番号を足します。"
+  example="abab を1回まとめると、使える番号は全部で @ 種類です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="compression">
+
+$$
+r=\frac{b}{t}
+$$
+
+<MathExplain
+  kind="compression"
+  inputs='{"text":"abab","merges":1}'
+  result='{"value":2}'
+  purpose="一つの記号で平均何バイト運べるか調べます。"
+  steps="元の文章が何バイトか数えます。|結合後に並ぶ記号の数 t で割ります。"
+  example="4バイトが2個になったので、1個につき @ バイトです。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="embedding">
+
+$$
+P=V\cdot d
+$$
+
+<MathExplain
+  kind="embedding"
+  inputs='{"v":4,"d":3}'
+  result='{"value":12}'
+  purpose="番号を特徴に置き換える表の大きさを求めます。"
+  steps="番号ごとに一行ずつ用意します。|一行の特徴数 d を行数に掛けます。"
+  example="玩具の表で4行、各3個なら、重みは @ 個です。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m2-vocabulary"
+  kind="vocabulary"
+  variable="merges"
+  settings={[0, 1, 2]}
+  inputs={{ text: "abab" }}
+  caption="abab の結合が0、1、2回のときの語彙数。新しい部品が一つずつ増えます。"
+/>
+
+| 対象       | 形・個数 | 費用の目安        |
+| ---------- | -------- | ----------------- |
+| 埋め込み表 | V × d    | 重み Vd 個        |
+| 入力列     | t 個     | 参照する行は t 行 |
+
+<Derive client:only="react" slug="m2-bpe" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+英字と日本語を混ぜてみましょう。同じ文字数で必要なバイト数は変わるでしょうか。Unicode の正規化をしていないので、見た目が似た文字列でも結果が異なる場合があります。
+
+<CourseLab client:only="react" slug="m2-bpe" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+学習時に組の頻度を数え、符号化では学習済みの順位を守り、復号では元のバイトへ戻します。
+
+```python
+ids = list(text.encode('utf-8'))
+pairs = list(zip(ids, ids[1:]))
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      頻度表 freq
+      から最多の組を探します。候補が複数あるときは左の番号を先に比べ、同じなら右の番号が小さい方を選びます。例えば
+      aba の最初の組は ab です。
+    </li>
+    <li>
+      復元ではまず語彙表 vocab
+      を再構築します。左右の番号で表を引き、二つのバイト列を順につないで末尾に追加します。日本語は複数バイトに分かれるので、文字への変換は最後の一度にします。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+同頻度なら左の番号が小さい方、さらに同じなら右が小さい方を先にします。重なった組は左から使用し、同じ位置を二度使いません。
+
+<LessonDiagram
+  client:load
+  id="m2-compression"
+  kind="compression"
+  variable="merges"
+  settings={[0, 1, 2]}
+  inputs={{ text: "abab" }}
+  caption="同じ順に、1記号あたりのバイト数。こちらは結合で倍ずつになります。"
+/>
+
+<Debug client:load slug="m2-bpe" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Sennrich et al. (2016), Neural Machine Translation of Rare Words with Subword Units　§3.2　結合規則</li>
+<li>Kudo and Richardson (2018), SentencePiece　§3.4　正規化</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m2-bpe" />
+
+</section>

@@ -1,0 +1,74 @@
+{
+  "papers": [
+    {
+      "slug": "m1-autograd",
+      "ref": "Baydin et al. (2018), Automatic Differentiation in Machine Learning",
+      "pointer": "§3　順方向と逆方向"
+    },
+    {
+      "slug": "m1-autograd",
+      "ref": "Goodfellow et al. (2016), Deep Learning",
+      "pointer": "§6.5　逆伝播"
+    },
+    {
+      "slug": "m2-bpe",
+      "ref": "Sennrich et al. (2016), Neural Machine Translation of Rare Words with Subword Units",
+      "pointer": "§3.2　結合規則"
+    },
+    {
+      "slug": "m2-bpe",
+      "ref": "Kudo and Richardson (2018), SentencePiece",
+      "pointer": "§3.4　正規化"
+    },
+    {
+      "slug": "m4-transformer-gpt",
+      "ref": "Vaswani et al. (2017), Attention Is All You Need",
+      "pointer": "§3.3・§3.4　中間層と埋め込み"
+    },
+    {
+      "slug": "m4-transformer-gpt",
+      "ref": "Ba et al. (2016), Layer Normalization",
+      "pointer": "§3　層ごとの正規化"
+    },
+    {
+      "slug": "m5-training-bugzoo",
+      "ref": "Kingma and Ba (2015), Adam",
+      "pointer": "§2　移動平均と偏り補正"
+    },
+    {
+      "slug": "m5-training-bugzoo",
+      "ref": "Loshchilov and Hutter (2019), Decoupled Weight Decay Regularization",
+      "pointer": "§2　重みの減衰を分離"
+    },
+    {
+      "slug": "m6-sampling-kvcache",
+      "ref": "Holtzman et al. (2020), The Curious Case of Neural Text Degeneration",
+      "pointer": "§3.1　累積確率で絞る方法"
+    },
+    {
+      "slug": "m6-sampling-kvcache",
+      "ref": "Shazeer (2019), Fast Transformer Decoding",
+      "pointer": "§2.2　複数ヘッドと生成"
+    },
+    {
+      "slug": "m7-scaling-estimation",
+      "ref": "Kaplan et al. (2020), Scaling Laws for Neural Language Models",
+      "pointer": "§2・§3　計算量と経験則"
+    },
+    {
+      "slug": "m7-scaling-estimation",
+      "ref": "Hoffmann et al. (2022), Training Compute-Optimal Large Language Models",
+      "pointer": "§3　計算予算の配分"
+    },
+    {
+      "slug": "m8-eval-statistics",
+      "ref": "Dror et al. (2018), The Hitchhiker’s Guide to Testing Statistical Significance in Natural Language Processing",
+      "pointer": "§2　検定の考え方"
+    },
+    {
+      "slug": "m8-eval-statistics",
+      "ref": "Efron and Tibshirani (1993), An Introduction to the Bootstrap",
+      "pointer": "§6　ばらつきの推定"
+    }
+  ]
+}

@@ -1,0 +1,497 @@
+{
+  "schemaVersion": 1,
+  "templates": [
+    {
+      "id": "train-flops-1",
+      "moduleId": "M7-SCALE",
+      "kind": "train-flops",
+      "title": "学習の演算量",
+      "prompt": "重み{params}個、{tokens}トークンで必要な演算量は？",
+      "params": {
+        "params": 7000000000,
+        "tokens": 140000000000
+      },
+      "unit": "FLOP",
+      "assumptions": ["密なモデルで順方向と逆方向を合わせて6演算とします。"],
+      "answer": 5880000000000000000000
+    },
+    {
+      "id": "gpu-hours-1",
+      "moduleId": "M7-SCALE",
+      "kind": "gpu-hours",
+      "title": "延べ GPU 時間",
+      "prompt": "重み{params}個、{tokens}トークン。毎秒{peakFlops}演算、稼働割合{utilization}で延べ何時間？",
+      "params": {
+        "params": 7000000000,
+        "tokens": 140000000000,
+        "peakFlops": 312000000000000.0,
+        "utilization": 0.4
+      },
+      "unit": "GPU hours",
+      "assumptions": ["通信待ちは稼働率に含めます。"],
+      "answer": 13087.606837606838
+    },
+    {
+      "id": "weight-bytes-1",
+      "moduleId": "M7-SCALE",
+      "kind": "weight-bytes",
+      "title": "重みの容量",
+      "prompt": "重み{params}個を各{bytesPerParam}バイトで保存した大きさは？",
+      "params": {
+        "params": 7000000000,
+        "bytesPerParam": 2
+      },
+      "unit": "B",
+      "assumptions": ["平均と勾配は含めません。"],
+      "answer": 14000000000
+    },
+    {
+      "id": "score-matrix-bytes-1",
+      "moduleId": "M7-SCALE",
+      "kind": "score-matrix-bytes",
+      "title": "スコア行列",
+      "prompt": "バッチ{batch}、{heads}ヘッド、長さ{seqLen}、各{bytesPerElement}バイトのスコアの容量は？",
+      "params": {
+        "batch": 1,
+        "heads": 32,
+        "seqLen": 256,
+        "bytesPerElement": 2
+      },
+      "unit": "B",
+      "assumptions": ["密な正方行列を一層だけ保存します。"],
+      "answer": 4194304
+    },
+    {
+      "id": "kv-cache-bytes-1",
+      "moduleId": "M7-SCALE",
+      "kind": "kv-cache-bytes",
+      "title": "生成中の保存量",
+      "prompt": "{batch}系列、長さ{seqLen}の索引と値の保存量は？",
+      "params": {
+        "batch": 1,
+        "seqLen": 256,
+        "config": {
+          "variant": "mha",
+          "layers": 32,
+          "dModel": 4096,
+          "numHeads": 32,
+          "headDim": 128,
+          "bytesPerElement": 2
+        }
+      },
+      "unit": "B",
+      "assumptions": ["32層、幅4096、共有なし、各2バイトとします。"],
+      "answer": 134217728
+    },
+    {
+      "id": "train-flops-2",
+      "moduleId": "M7-SCALE",
+      "kind": "train-flops",
+      "title": "学習の演算量",
+      "prompt": "重み{params}個、{tokens}トークンで必要な演算量は？",
+      "params": {
+        "params": 1000000,
+        "tokens": 20000000
+      },
+      "unit": "FLOP",
+      "assumptions": ["密なモデルで順方向と逆方向を合わせて6演算とします。"],
+      "answer": 120000000000000
+    },
+    {
+      "id": "gpu-hours-2",
+      "moduleId": "M7-SCALE",
+      "kind": "gpu-hours",
+      "title": "延べ GPU 時間",
+      "prompt": "重み{params}個、{tokens}トークン。毎秒{peakFlops}演算、稼働割合{utilization}で延べ何時間？",
+      "params": {
+        "params": 1000000,
+        "tokens": 20000000,
+        "peakFlops": 312000000000000.0,
+        "utilization": 0.35
+      },
+      "unit": "GPU hours",
+      "assumptions": ["通信待ちは稼働率に含めます。"],
+      "answer": 0.00030525030525030525
+    },
+    {
+      "id": "weight-bytes-2",
+      "moduleId": "M7-SCALE",
+      "kind": "weight-bytes",
+      "title": "重みの容量",
+      "prompt": "重み{params}個を各{bytesPerParam}バイトで保存した大きさは？",
+      "params": {
+        "params": 1000000,
+        "bytesPerParam": 2
+      },
+      "unit": "B",
+      "assumptions": ["平均と勾配は含めません。"],
+      "answer": 2000000
+    },
+    {
+      "id": "score-matrix-bytes-2",
+      "moduleId": "M7-SCALE",
+      "kind": "score-matrix-bytes",
+      "title": "スコア行列",
+      "prompt": "バッチ{batch}、{heads}ヘッド、長さ{seqLen}、各{bytesPerElement}バイトのスコアの容量は？",
+      "params": {
+        "batch": 1,
+        "heads": 32,
+        "seqLen": 512,
+        "bytesPerElement": 2
+      },
+      "unit": "B",
+      "assumptions": ["密な正方行列を一層だけ保存します。"],
+      "answer": 16777216
+    },
+    {
+      "id": "kv-cache-bytes-2",
+      "moduleId": "M7-SCALE",
+      "kind": "kv-cache-bytes",
+      "title": "生成中の保存量",
+      "prompt": "{batch}系列、長さ{seqLen}の索引と値の保存量は？",
+      "params": {
+        "batch": 1,
+        "seqLen": 512,
+        "config": {
+          "variant": "mha",
+          "layers": 32,
+          "dModel": 4096,
+          "numHeads": 32,
+          "headDim": 128,
+          "bytesPerElement": 2
+        }
+      },
+      "unit": "B",
+      "assumptions": ["32層、幅4096、共有なし、各2バイトとします。"],
+      "answer": 268435456
+    },
+    {
+      "id": "train-flops-3",
+      "moduleId": "M7-SCALE",
+      "kind": "train-flops",
+      "title": "学習の演算量",
+      "prompt": "重み{params}個、{tokens}トークンで必要な演算量は？",
+      "params": {
+        "params": 100000000,
+        "tokens": 2000000000
+      },
+      "unit": "FLOP",
+      "assumptions": ["密なモデルで順方向と逆方向を合わせて6演算とします。"],
+      "answer": 1200000000000000000
+    },
+    {
+      "id": "gpu-hours-3",
+      "moduleId": "M7-SCALE",
+      "kind": "gpu-hours",
+      "title": "延べ GPU 時間",
+      "prompt": "重み{params}個、{tokens}トークン。毎秒{peakFlops}演算、稼働割合{utilization}で延べ何時間？",
+      "params": {
+        "params": 100000000,
+        "tokens": 2000000000,
+        "peakFlops": 312000000000000.0,
+        "utilization": 0.4
+      },
+      "unit": "GPU hours",
+      "assumptions": ["通信待ちは稼働率に含めます。"],
+      "answer": 2.6709401709401708
+    },
+    {
+      "id": "weight-bytes-3",
+      "moduleId": "M7-SCALE",
+      "kind": "weight-bytes",
+      "title": "重みの容量",
+      "prompt": "重み{params}個を各{bytesPerParam}バイトで保存した大きさは？",
+      "params": {
+        "params": 100000000,
+        "bytesPerParam": 2
+      },
+      "unit": "B",
+      "assumptions": ["平均と勾配は含めません。"],
+      "answer": 200000000
+    },
+    {
+      "id": "score-matrix-bytes-3",
+      "moduleId": "M7-SCALE",
+      "kind": "score-matrix-bytes",
+      "title": "スコア行列",
+      "prompt": "バッチ{batch}、{heads}ヘッド、長さ{seqLen}、各{bytesPerElement}バイトのスコアの容量は？",
+      "params": {
+        "batch": 1,
+        "heads": 32,
+        "seqLen": 1024,
+        "bytesPerElement": 2
+      },
+      "unit": "B",
+      "assumptions": ["密な正方行列を一層だけ保存します。"],
+      "answer": 67108864
+    },
+    {
+      "id": "kv-cache-bytes-3",
+      "moduleId": "M7-SCALE",
+      "kind": "kv-cache-bytes",
+      "title": "生成中の保存量",
+      "prompt": "{batch}系列、長さ{seqLen}の索引と値の保存量は？",
+      "params": {
+        "batch": 1,
+        "seqLen": 1024,
+        "config": {
+          "variant": "mha",
+          "layers": 32,
+          "dModel": 4096,
+          "numHeads": 32,
+          "headDim": 128,
+          "bytesPerElement": 2
+        }
+      },
+      "unit": "B",
+      "assumptions": ["32層、幅4096、共有なし、各2バイトとします。"],
+      "answer": 536870912
+    },
+    {
+      "id": "train-flops-4",
+      "moduleId": "M7-SCALE",
+      "kind": "train-flops",
+      "title": "学習の演算量",
+      "prompt": "重み{params}個、{tokens}トークンで必要な演算量は？",
+      "params": {
+        "params": 350000000,
+        "tokens": 7000000000
+      },
+      "unit": "FLOP",
+      "assumptions": ["密なモデルで順方向と逆方向を合わせて6演算とします。"],
+      "answer": 14700000000000000000
+    },
+    {
+      "id": "gpu-hours-4",
+      "moduleId": "M7-SCALE",
+      "kind": "gpu-hours",
+      "title": "延べ GPU 時間",
+      "prompt": "重み{params}個、{tokens}トークン。毎秒{peakFlops}演算、稼働割合{utilization}で延べ何時間？",
+      "params": {
+        "params": 350000000,
+        "tokens": 7000000000,
+        "peakFlops": 312000000000000.0,
+        "utilization": 0.45
+      },
+      "unit": "GPU hours",
+      "assumptions": ["通信待ちは稼働率に含めます。"],
+      "answer": 29.083570750237417
+    },
+    {
+      "id": "weight-bytes-4",
+      "moduleId": "M7-SCALE",
+      "kind": "weight-bytes",
+      "title": "重みの容量",
+      "prompt": "重み{params}個を各{bytesPerParam}バイトで保存した大きさは？",
+      "params": {
+        "params": 350000000,
+        "bytesPerParam": 2
+      },
+      "unit": "B",
+      "assumptions": ["平均と勾配は含めません。"],
+      "answer": 700000000
+    },
+    {
+      "id": "score-matrix-bytes-4",
+      "moduleId": "M7-SCALE",
+      "kind": "score-matrix-bytes",
+      "title": "スコア行列",
+      "prompt": "バッチ{batch}、{heads}ヘッド、長さ{seqLen}、各{bytesPerElement}バイトのスコアの容量は？",
+      "params": {
+        "batch": 1,
+        "heads": 32,
+        "seqLen": 2048,
+        "bytesPerElement": 2
+      },
+      "unit": "B",
+      "assumptions": ["密な正方行列を一層だけ保存します。"],
+      "answer": 268435456
+    },
+    {
+      "id": "kv-cache-bytes-4",
+      "moduleId": "M7-SCALE",
+      "kind": "kv-cache-bytes",
+      "title": "生成中の保存量",
+      "prompt": "{batch}系列、長さ{seqLen}の索引と値の保存量は？",
+      "params": {
+        "batch": 1,
+        "seqLen": 2048,
+        "config": {
+          "variant": "mha",
+          "layers": 32,
+          "dModel": 4096,
+          "numHeads": 32,
+          "headDim": 128,
+          "bytesPerElement": 2
+        }
+      },
+      "unit": "B",
+      "assumptions": ["32層、幅4096、共有なし、各2バイトとします。"],
+      "answer": 1073741824
+    },
+    {
+      "id": "train-flops-5",
+      "moduleId": "M7-SCALE",
+      "kind": "train-flops",
+      "title": "学習の演算量",
+      "prompt": "重み{params}個、{tokens}トークンで必要な演算量は？",
+      "params": {
+        "params": 1300000000,
+        "tokens": 26000000000
+      },
+      "unit": "FLOP",
+      "assumptions": ["密なモデルで順方向と逆方向を合わせて6演算とします。"],
+      "answer": 202800000000000000000
+    },
+    {
+      "id": "gpu-hours-5",
+      "moduleId": "M7-SCALE",
+      "kind": "gpu-hours",
+      "title": "延べ GPU 時間",
+      "prompt": "重み{params}個、{tokens}トークン。毎秒{peakFlops}演算、稼働割合{utilization}で延べ何時間？",
+      "params": {
+        "params": 1300000000,
+        "tokens": 26000000000,
+        "peakFlops": 312000000000000.0,
+        "utilization": 0.5
+      },
+      "unit": "GPU hours",
+      "assumptions": ["通信待ちは稼働率に含めます。"],
+      "answer": 361.1111111111111
+    },
+    {
+      "id": "weight-bytes-5",
+      "moduleId": "M7-SCALE",
+      "kind": "weight-bytes",
+      "title": "重みの容量",
+      "prompt": "重み{params}個を各{bytesPerParam}バイトで保存した大きさは？",
+      "params": {
+        "params": 1300000000,
+        "bytesPerParam": 2
+      },
+      "unit": "B",
+      "assumptions": ["平均と勾配は含めません。"],
+      "answer": 2600000000
+    },
+    {
+      "id": "score-matrix-bytes-5",
+      "moduleId": "M7-SCALE",
+      "kind": "score-matrix-bytes",
+      "title": "スコア行列",
+      "prompt": "バッチ{batch}、{heads}ヘッド、長さ{seqLen}、各{bytesPerElement}バイトのスコアの容量は？",
+      "params": {
+        "batch": 1,
+        "heads": 32,
+        "seqLen": 4096,
+        "bytesPerElement": 2
+      },
+      "unit": "B",
+      "assumptions": ["密な正方行列を一層だけ保存します。"],
+      "answer": 1073741824
+    },
+    {
+      "id": "kv-cache-bytes-5",
+      "moduleId": "M7-SCALE",
+      "kind": "kv-cache-bytes",
+      "title": "生成中の保存量",
+      "prompt": "{batch}系列、長さ{seqLen}の索引と値の保存量は？",
+      "params": {
+        "batch": 1,
+        "seqLen": 4096,
+        "config": {
+          "variant": "mha",
+          "layers": 32,
+          "dModel": 4096,
+          "numHeads": 32,
+          "headDim": 128,
+          "bytesPerElement": 2
+        }
+      },
+      "unit": "B",
+      "assumptions": ["32層、幅4096、共有なし、各2バイトとします。"],
+      "answer": 2147483648
+    },
+    {
+      "id": "train-flops-6",
+      "moduleId": "M7-SCALE",
+      "kind": "train-flops",
+      "title": "学習の演算量",
+      "prompt": "重み{params}個、{tokens}トークンで必要な演算量は？",
+      "params": {
+        "params": 13000000000,
+        "tokens": 260000000000
+      },
+      "unit": "FLOP",
+      "assumptions": ["密なモデルで順方向と逆方向を合わせて6演算とします。"],
+      "answer": 20280000000000000000000
+    },
+    {
+      "id": "gpu-hours-6",
+      "moduleId": "M7-SCALE",
+      "kind": "gpu-hours",
+      "title": "延べ GPU 時間",
+      "prompt": "重み{params}個、{tokens}トークン。毎秒{peakFlops}演算、稼働割合{utilization}で延べ何時間？",
+      "params": {
+        "params": 13000000000,
+        "tokens": 260000000000,
+        "peakFlops": 312000000000000.0,
+        "utilization": 0.55
+      },
+      "unit": "GPU hours",
+      "assumptions": ["通信待ちは稼働率に含めます。"],
+      "answer": 32828.28282828283
+    },
+    {
+      "id": "weight-bytes-6",
+      "moduleId": "M7-SCALE",
+      "kind": "weight-bytes",
+      "title": "重みの容量",
+      "prompt": "重み{params}個を各{bytesPerParam}バイトで保存した大きさは？",
+      "params": {
+        "params": 13000000000,
+        "bytesPerParam": 2
+      },
+      "unit": "B",
+      "assumptions": ["平均と勾配は含めません。"],
+      "answer": 26000000000
+    },
+    {
+      "id": "score-matrix-bytes-6",
+      "moduleId": "M7-SCALE",
+      "kind": "score-matrix-bytes",
+      "title": "スコア行列",
+      "prompt": "バッチ{batch}、{heads}ヘッド、長さ{seqLen}、各{bytesPerElement}バイトのスコアの容量は？",
+      "params": {
+        "batch": 1,
+        "heads": 32,
+        "seqLen": 8192,
+        "bytesPerElement": 2
+      },
+      "unit": "B",
+      "assumptions": ["密な正方行列を一層だけ保存します。"],
+      "answer": 4294967296
+    },
+    {
+      "id": "kv-cache-bytes-6",
+      "moduleId": "M7-SCALE",
+      "kind": "kv-cache-bytes",
+      "title": "生成中の保存量",
+      "prompt": "{batch}系列、長さ{seqLen}の索引と値の保存量は？",
+      "params": {
+        "batch": 1,
+        "seqLen": 8192,
+        "config": {
+          "variant": "mha",
+          "layers": 32,
+          "dModel": 4096,
+          "numHeads": 32,
+          "headDim": 128,
+          "bytesPerElement": 2
+        }
+      },
+      "unit": "B",
+      "assumptions": ["32層、幅4096、共有なし、各2バイトとします。"],
+      "answer": 4294967296
+    }
+  ]
+}

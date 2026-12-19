@@ -58,6 +58,14 @@ const m = n.min(0).max(512);
 export const simulationRequestSchema = z.union([
   z
     .object({
+      type: z.literal("surface"),
+      requestId,
+      x: n.min(-2).max(2),
+      y: n.min(-2).max(2),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("rope"),
       requestId,
       m,
@@ -81,6 +89,18 @@ export const simulationRequestSchema = z.union([
 ]);
 const xy = z.object({ x: n, y: n }).strict();
 export const simulationResponseSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("surface-result"),
+      requestId,
+      x: n,
+      y: n,
+      z: n,
+      gradX: n,
+      gradY: n,
+      workBytes: count,
+    })
+    .strict(),
   z
     .object({
       type: z.literal("rope-result"),

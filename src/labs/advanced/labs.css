@@ -1,0 +1,115 @@
+.lab.workbook {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.workbook .lab-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 12px 16px;
+  margin: 16px 0;
+  align-items: start;
+}
+.workbook .lab-fields label {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+.workbook .lab-fields small,
+.workbook [role="alert"] {
+  color: var(--color-warning);
+}
+.workbook input[aria-invalid="true"] {
+  border-color: var(--color-warning);
+}
+.workbook input,
+.workbook button {
+  min-height: 44px;
+}
+.workbook button:active:not(:disabled) {
+  outline: 2px solid var(--color-accent);
+}
+.workbook button[aria-pressed="true"] {
+  color: var(--color-base);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.workbook h3 {
+  border-top: 1px solid var(--color-border);
+  padding-top: 20px;
+  margin: 28px 0 8px;
+}
+.workbook .reading {
+  padding: 14px 16px;
+  border-inline-start: 3px solid var(--color-accent);
+  background: var(--color-recessed);
+  margin: 16px 0;
+}
+.workbook .reading strong {
+  color: var(--color-accent);
+  font-size: 1.2em;
+}
+.workbook td:last-child,
+.workbook th:last-child {
+  text-align: right;
+}
+.workbook .series text {
+  fill: currentColor;
+}
+.workbook .case-list {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr));
+  margin: 16px 0;
+}
+.workbook .case-list button {
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 8px;
+}
+.workbook .case-list svg {
+  width: 56px;
+  flex-shrink: 0;
+}
+.workbook .case-list small {
+  color: inherit;
+  width: 100%;
+  text-align: start;
+}
+.workbook .probability {
+  width: 42%;
+}
+.workbook .axis {
+  stroke: var(--color-ink-muted);
+  fill: none;
+}
+.workbook .series .trace {
+  stroke: var(--color-accent);
+  fill: none;
+  stroke-width: 2.5;
+}
+.workbook .series .reference-line {
+  stroke: var(--color-key);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 4;
+  fill: none;
+}
+
+.workbook :is(button, input) {
+  scroll-margin-top: 124px;
+}
+.workbook .lab-fields > div {
+  min-width: 0;
+}
+.workbook .lab-fields input {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 540px) {
+  .workbook .lab-fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr));
+    align-items: end;
+  }
+  .workbook .lab-fields.budget-fields {
+    grid-template-columns: 1fr;
+  }
+}

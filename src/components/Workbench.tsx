@@ -27,10 +27,34 @@ import {
   pinNotation,
   setTrack,
 } from "../stores/learning-store";
-import { $reviewQueue, $progressReady, $dot } from "../stores/session";
+import { $reviewQueue, $progressReady, $overview } from "../stores/session";
 import { lesson, pathFor } from "../paths";
-import { symbols } from "../content/glossary/notation.json";
-import { terms } from "../content/glossary/terms.json";
+import { symbols as baseSymbols } from "../content/glossary/notation.json";
+import { terms as baseTerms } from "../content/glossary/terms.json";
+import { papers } from "../content/glossary/papers.json";
+import extra from "../content/glossary/notation-1b.json";
+import additions from "../content/glossary/terms-1b.json";
+import { course } from "../domain/curriculum/course";
+import { toDotLevel } from "../domain/progress/mastery-fsm";
+import art from "../content/figures/generated.json";
+const symbols = [...baseSymbols, ...extra.symbols];
+const terms = [
+  ...baseTerms,
+  ...additions.terms.map((t) => ({ ...t, alias: "" })),
+];
+function useOverview() {
+  const { rows, start } = useStore($overview, { ssr: "initial" });
+  const active = rows
+    .filter((r) => r.state === "in_progress")
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0];
+  const selected = active?.moduleId ?? start;
+  return {
+    dot: (id: string) =>
+      toDotLevel(rows.find((r) => r.moduleId === id)?.state ?? "available"),
+    active,
+    selected,
+  };
+}
 const stages = [
   "intuition",
   "derive",
@@ -100,7 +124,9 @@ function CurriculumSidebar({
   collapsed: boolean;
   toggle: () => void;
 }) {
-  const dot = useStore($dot, { ssr: "initial" });
+  const { dot } = useOverview();
+  const [path, select] = useState("");
+  useEffect(() => select(location.pathname), []);
   return (
     <>
       <div className="row spread">
@@ -116,29 +142,76 @@ function CurriculumSidebar({
       </div>
       {!collapsed && (
         <>
-          <div className="eyebrow">Phase 01　基礎</div>
-          <div data-testid="sidebar-tree" role="tree" aria-label="教材一覧">
-            <a
-              className="node"
-              role="treeitem"
-              data-node-id="M3-ATTN"
-              data-state-dot={dot}
-              href={lesson}
-              onKeyDown={(e) => {
-                if (e.key.startsWith("Arrow")) {
-                  e.preventDefault();
-                  e.currentTarget.focus();
-                }
-              }}
-            >
-              <i />
-              M3　Attention
-            </a>
-          </div>
+          {["計算の基礎", "注意機構", "モデルと学習", "推論", "計画と評価"].map(
+            (label, i) => (
+              <div className="phase" key={label}>
+                <div className="eyebrow">
+                  Phase 0{i}　{label}
+                </div>
+                <div
+                  role="tree"
+                  aria-label={label}
+                  data-testid={
+                    i === 1 ? "sidebar-tree" : "sidebar-tree-phase-" + i
+                  }
+                >
+                  {course
+                    .filter((m) => m.phase === i)
+                    .map((m) => (
+                      <a
+                        key={m.id}
+                        className="node"
+                        role="treeitem"
+                        aria-current={
+                          path.includes("/" + m.slug) ? "page" : undefined
+                        }
+                        data-module-id={m.id}
+                        data-node-id={i === 1 ? m.id : undefined}
+                        data-state-dot={dot(m.id)}
+                        href={pathFor("learn/" + m.slug)}
+                        onKeyDown={(e) => {
+                          if (
+                            !["ArrowDown", "ArrowUp", "Home", "End"].includes(
+                              e.key,
+                            )
+                          )
+                            return;
+                          e.preventDefault();
+                          const nodes = e.currentTarget
+                            .closest("aside,.sidebar")
+                            ?.querySelectorAll<HTMLElement>(
+                              '[role="treeitem"]',
+                            );
+                          nodes?.[
+                            e.key === "Home"
+                              ? 0
+                              : e.key === "End"
+                                ? 7
+                                : m.number -
+                                  1 +
+                                  (e.key === "ArrowDown" ? 1 : -1)
+                          ]?.focus();
+                        }}
+                      >
+                        <i /> M{m.number}　{m.title}
+                      </a>
+                    ))}
+                </div>
+              </div>
+            ),
+          )}
           <nav aria-label="学習ツール">
             <a href={pathFor()}>
               <BookOpen />
               ホーム
+            </a>
+            <a href={pathFor("diagnostic")}>
+              <List />
+              診断テスト
+            </a>
+            <a href={pathFor("capstone")}>
+              <Layers3 />
+              最終課題
             </a>
             <a href={pathFor("review")}>
               <RotateCcw />
@@ -162,26 +235,45 @@ function ContextRail({ close }: { close: () => void }) {
   const [current, set] = useState(0),
     pinned = useStore($notationInspector),
     track = useStore($track);
+  const [currentLesson, selectLesson] = useState(course[2]!);
+  useEffect(
+    () =>
+      selectLesson(
+        course.find((m) => location.pathname.includes(m.slug)) ?? course[2]!,
+      ),
+    [],
+  );
   const symbol = symbols.find((s) => s.id === pinned);
   useEffect(() => {
+    const sections = stages.map((stage) =>
+      document.getElementById("stage-" + stage),
+    );
     function update() {
+      // The lab can grow after a deep link or a scroll as its worker and data load.
+      const readingLine = window.innerHeight / 2;
       let active = 0;
-      stages.forEach((stage, i) => {
-        if (
-          (document.getElementById("stage-" + stage)?.getBoundingClientRect()
-            .top ?? Infinity) < 150
-        )
+      sections.forEach((section, i) => {
+        if (section && section.getBoundingClientRect().top <= readingLine)
           active = i;
       });
       set(active);
     }
+    const observer = new ResizeObserver(update);
+    sections.forEach((section) => {
+      if (section) observer.observe(section);
+    });
     update();
     addEventListener("scroll", update);
-    return () => removeEventListener("scroll", update);
+    addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      removeEventListener("scroll", update);
+      removeEventListener("resize", update);
+    };
   }, []);
   return (
     <>
-      <strong>M3　学習の流れ</strong>
+      <strong>M{currentLesson.number}　学習の流れ</strong>
       <p className="muted">{lenses[UI_TRACK_IDS.indexOf(track)]}</p>
       <nav data-testid="stage-indicator" aria-label="教材の段階">
         {stages.map((stage, i) => (
@@ -190,7 +282,13 @@ function ContextRail({ close }: { close: () => void }) {
             aria-current={i === current ? "step" : undefined}
             key={stage}
             onClick={close}
-            href={lesson + "?track=" + track + "#stage-" + stage}
+            href={
+              pathFor("learn/" + currentLesson.slug) +
+              "?track=" +
+              track +
+              "#stage-" +
+              stage
+            }
           >
             <code>0{i + 1}</code>
             {labels[i]}
@@ -221,7 +319,10 @@ function ContextRail({ close }: { close: () => void }) {
 function SearchBox() {
   const [text, query] = useState("");
   const options = [
-    ["M3 · Attention", lesson],
+    ...course.map((m) => [
+      "M" + m.number + " · " + m.title + " " + m.en,
+      pathFor("learn/" + m.slug),
+    ]),
     ...symbols.map((s) => [
       s.id + " · " + s.name + " " + s.nameEn,
       pathFor("reference") + "#" + s.id,
@@ -229,6 +330,10 @@ function SearchBox() {
     ...terms.map((t) => [
       [t.ja, t.en, t.alias].filter(Boolean).join(" "),
       pathFor("reference") + "#term-" + t.id,
+    ]),
+    ...papers.map((p) => [
+      p.ref + " " + p.pointer,
+      pathFor("learn/" + p.slug) + "#stage-break",
     ]),
     ["Vaswani · Attention Is All You Need", lesson + "#stage-break"],
     ["Su · RoFormer", lesson + "#stage-break"],
@@ -317,7 +422,7 @@ export default function TopBar({ title }: { title: string }) {
         <button
           data-testid="command-palette-button"
           className="icon"
-          aria-label="検索"
+          aria-label="検索 Ctrl K"
           onClick={() => open("search")}
         >
           <Search />
@@ -407,11 +512,17 @@ export default function TopBar({ title }: { title: string }) {
 }
 export function Home() {
   const ready = useStore($progressReady, { ssr: "initial" });
-  const dot = useStore($dot, { ssr: "initial" }),
-    track = useStore($track);
+  const { dot, active, selected } = useOverview();
+  const cap = selected === "capstone",
+    m = course.find((item) => item.id === selected) ?? course[2]!;
+  const fig =
+    art.figures.find(
+      (f) => f.id === (cap ? "mini-capstone-vignette" : m.slug + "-vignette"),
+    ) ?? art.figures[0]!;
+  const track = useStore($track);
   return (
     <div className="home">
-      <div className="eyebrow">LLM-learning　/　Phase 01</div>
+      <div className="eyebrow">LLM-learning　/　計算から評価まで</div>
       <h1 data-testid="concept-statement">
         式を導き、コードで試す。
         <br />
@@ -420,49 +531,99 @@ export function Home() {
       {ready ? (
         <section
           data-testid="resume-card"
-          data-radius="panel"
           className="resume"
+          data-radius="panel"
         >
           <div>
-            <div className="eyebrow">Module 03　·　45 min</div>
-            <h2>Attention</h2>
+            <div className="eyebrow">
+              {cap
+                ? "Capstone"
+                : "Module 0" + m.number + "　·　Phase 0" + m.phase}
+            </div>
+            <h2>{cap ? "最終課題" : m.title}</h2>
             <p>{lenses[UI_TRACK_IDS.indexOf(track)]}</p>
-            <a
-              className="primary"
-              data-radius="control"
-              data-testid="resume-link"
-              href={lesson}
-            >
-              {dot === "not-started" ? "学習を始める" : "学習を再開"}
-              <ArrowRight />
-            </a>
+            <div className="row">
+              <a
+                className="primary"
+                data-radius="control"
+                data-testid="resume-link"
+                href={pathFor(cap ? "capstone" : "learn/" + m.slug)}
+              >
+                {active ? "学習を再開" : "学習を始める"}
+                <ArrowRight />
+              </a>
+              <a data-testid="diagnostic-cta" href={pathFor("diagnostic")}>
+                診断テストへ
+              </a>
+            </div>
           </div>
-          <img
-            alt="問い合わせと索引を照合するカードの図"
-            src={pathFor("figures/lookup.png")}
-          />
+          <img src={pathFor(fig.file)} alt={fig.alt} />
         </section>
       ) : (
         <p role="status">進捗を読み込んでいます。</p>
       )}
       <div data-testid="dag-roadmap" className="roadmap">
         <h2>学習ロードマップ</h2>
-        <a data-node-id="M3-ATTN" data-state-dot={dot} href={lesson}>
-          <i />
-          <span> M3　Attention</span>{" "}
-          <small>
-            {
-              {
-                "not-started": "未着手",
-                "in-progress": "進行中",
-                passed: "合格",
-                retained: "定着",
-              }[dot]
-            }
-          </small>
-          <ArrowRight />
-        </a>
+        <div className="map-grid">
+          {course.map((item) => (
+            <a
+              key={item.id}
+              href={pathFor("learn/" + item.slug)}
+              data-node-id={item.number === 3 ? item.id : undefined}
+              data-module-id={item.id}
+              data-state-dot={dot(item.id)}
+            >
+              <i />
+              <span>
+                M{item.number}　{item.title}
+                <small>
+                  {item.prerequisites.length ? "関連 " : "用語の起点"}
+                  {item.prerequisites.map((p) => (
+                    <span
+                      data-testid="dag-edge"
+                      data-from={p}
+                      data-to={item.id}
+                      key={p}
+                    >
+                      {p.slice(0, 2)}{" "}
+                    </span>
+                  ))}
+                </small>
+              </span>
+              <span className="sr-only">
+                {
+                  {
+                    "not-started": "未着手",
+                    "in-progress": "進行中",
+                    passed: "合格",
+                    retained: "定着",
+                  }[dot(item.id)]
+                }
+              </span>
+            </a>
+          ))}
+        </div>
       </div>
+    </div>
+  );
+}
+export function Prerequisites({ slug }: { slug: string }) {
+  const { dot } = useOverview();
+  const current = course.find((m) => m.slug === slug)!;
+  return (
+    <div className="prerequisites">
+      <small>関連する前提知識</small>
+      {course
+        .filter((m) => current.prerequisites.includes(m.id))
+        .map((m) => (
+          <a href={pathFor("learn/" + m.slug)} key={m.id}>
+            M{m.number}　{m.title}（
+            {["passed", "retained"].includes(dot(m.id))
+              ? "合格済み"
+              : "未合格でも受講可"}
+            ）
+          </a>
+        ))}
     </div>
   );
 }

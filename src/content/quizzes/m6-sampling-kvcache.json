@@ -1,0 +1,85 @@
+{
+  "id": "m6-sampling-kvcache",
+  "items": [
+    {
+      "id": "m6-q0",
+      "prompt": "温度を上げたときの分布は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "平らになる"
+        },
+        {
+          "id": "opt-1",
+          "text": "集中する"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "点数の差が縮みます。"
+    },
+    {
+      "id": "m6-q1",
+      "prompt": "温度0で選ぶのは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "全候補を均等に"
+        },
+        {
+          "id": "opt-1",
+          "text": "最大の候補"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "ここでは最大を一つ返す規約です。"
+    },
+    {
+      "id": "m6-q2",
+      "prompt": "上位2件を残したら次に何をする？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "切った候補も足す"
+        },
+        {
+          "id": "opt-1",
+          "text": "確率を割り直す"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "残った重みだけで和を1にします。"
+    },
+    {
+      "id": "m6-q3",
+      "prompt": "保存ありで5回の新しい処理位置は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "5"
+        },
+        {
+          "id": "opt-1",
+          "text": "15"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "毎回一つずつです。"
+    },
+    {
+      "id": "m6-q4",
+      "prompt": "保存する二つの表は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "索引と値"
+        },
+        {
+          "id": "opt-1",
+          "text": "問い合わせと損失"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "過去に問い合わせるための情報を残します。"
+    }
+  ]
+}

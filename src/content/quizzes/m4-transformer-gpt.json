@@ -1,0 +1,85 @@
+{
+  "id": "m4-transformer-gpt",
+  "items": [
+    {
+      "id": "m4-q0",
+      "prompt": "幅24で6ヘッドなら一つの幅は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "4"
+        },
+        {
+          "id": "opt-1",
+          "text": "6"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "24を6で割ります。"
+    },
+    {
+      "id": "m4-q1",
+      "prompt": "元の入力を残す加算に必要な条件は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "時間方向を連結する"
+        },
+        {
+          "id": "opt-1",
+          "text": "対応する形が同じ"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "各成分を対応させて足します。"
+    },
+    {
+      "id": "m4-q2",
+      "prompt": "全候補が等確率のときの損失は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "ゼロ"
+        },
+        {
+          "id": "opt-1",
+          "text": "語彙数の自然対数"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "正解の確率が語彙数の逆数です。"
+    },
+    {
+      "id": "m4-q3",
+      "prompt": "MLP が混ぜるのは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "各位置の特徴"
+        },
+        {
+          "id": "opt-1",
+          "text": "別の文の系列"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "各位置に同じ関数を適用します。"
+    },
+    {
+      "id": "m4-q4",
+      "prompt": "重み共有で省くのは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "独立した出力表"
+        },
+        {
+          "id": "opt-1",
+          "text": "位置情報"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "入力の表を転置して使います。"
+    }
+  ]
+}

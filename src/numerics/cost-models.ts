@@ -73,3 +73,60 @@ export function formatBytesIEC(bytes: number, digits = 2) {
     ["B", "KiB", "MiB", "GiB", "TiB"][index]
   );
 }
+
+function checkBudget(...values: number[]) {
+  if (values.some((x) => x <= 0 || !Number.isFinite(x)))
+    throw new RangeError("正の有限値を指定してください");
+}
+export function trainingFlops(params: number, tokens: number) {
+  checkBudget(params, tokens);
+  return 6 * params * tokens;
+}
+export function gpuHours(
+  flops: number,
+  peakFlopsPerGpu: number,
+  utilization: number,
+) {
+  checkBudget(flops, peakFlopsPerGpu, utilization);
+  return flops / (peakFlopsPerGpu * utilization) / 3600;
+}
+export interface TrainingBudgetConfig {
+  params: number;
+  tokens: number;
+  peakFlopsPerGpu: number;
+  utilization: number;
+  gpuCount: number;
+  pricePerGpuHour: number;
+  bytesPerParam: number;
+}
+export function trainingBudget(c: TrainingBudgetConfig) {
+  checkBudget(c.gpuCount, c.pricePerGpuHour, c.bytesPerParam);
+  const flops = trainingFlops(c.params, c.tokens),
+    hours = gpuHours(flops, c.peakFlopsPerGpu, c.utilization);
+  return {
+    flops,
+    gpuHours: hours,
+    wallClockHours: hours / c.gpuCount,
+    costUsd: hours * c.pricePerGpuHour,
+    weightBytes: c.params * c.bytesPerParam,
+  };
+}
+export function fitPowerLaw(x: readonly number[], y: readonly number[]) {
+  if (x.length < 2 || x.length !== y.length || x.every((v) => v === x[0]))
+    throw new RangeError("異なる横軸の点が2つ以上必要です");
+  function center(values: readonly number[]) {
+    const logs = values.map((v) => {
+      checkBudget(v);
+      return Math.log(v);
+    });
+    const mean = logs.reduce((a, b) => a + b, 0) / logs.length;
+    return { mean, delta: logs.map((v) => v - mean) };
+  }
+  const a = center(x),
+    b = center(y);
+  const covariance = a.delta.reduce((s, v, i) => s + v * b.delta[i]!, 0);
+  const variance = a.delta.reduce((s, v) => s + v * v, 0);
+  if (!variance) throw new RangeError("横軸の分散が0です");
+  const exponent = covariance / variance;
+  return { exponent, intercept: b.mean - exponent * a.mean };
+}

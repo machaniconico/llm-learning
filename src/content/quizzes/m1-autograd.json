@@ -1,0 +1,85 @@
+{
+  "id": "m1-autograd",
+  "items": [
+    {
+      "id": "m1-q0",
+      "prompt": "逆伝播の起点の傾きは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "0"
+        },
+        {
+          "id": "opt-1",
+          "text": "1"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "出力自身を少し増やすと同じだけ増えます。"
+    },
+    {
+      "id": "m1-q1",
+      "prompt": "同じ入力の二経路の寄与が2と3なら？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "5"
+        },
+        {
+          "id": "opt-1",
+          "text": "6"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "別々の経路は足します。"
+    },
+    {
+      "id": "m1-q2",
+      "prompt": "直列の二段の傾きが2と3なら？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "6"
+        },
+        {
+          "id": "opt-1",
+          "text": "5"
+        }
+      ],
+      "correctChoiceId": "opt-0",
+      "explanation": "直列では連鎖律で掛けます。"
+    },
+    {
+      "id": "m1-q3",
+      "prompt": "中心差分の分母は？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "h"
+        },
+        {
+          "id": "opt-1",
+          "text": "2h"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "左右で合計2h動きます。"
+    },
+    {
+      "id": "m1-q4",
+      "prompt": "折れ目で差分が一致しないときは？",
+      "choices": [
+        {
+          "id": "opt-0",
+          "text": "必ず実装の誤りとみなす"
+        },
+        {
+          "id": "opt-1",
+          "text": "滑らかな別の点で調べる"
+        }
+      ],
+      "correctChoiceId": "opt-1",
+      "explanation": "折れ目では微分できない場合があります。"
+    }
+  ]
+}

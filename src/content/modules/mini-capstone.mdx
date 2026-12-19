@@ -1,0 +1,35 @@
+import MathExplain from "../../components/MathExplain";
+import { pathFor } from "../../paths";
+import CapstoneForm from "../../components/CapstoneForm";
+
+予測と実測がずれた理由を、別の人が追試できる形で説明します。M5 の学習記録から等間隔に損失を抜き出し、M7 で自分が立てた見積もりを実測した作業時間などと比べましょう。
+
+<figure data-figure-id="mini-capstone-vignette" class="vignette">
+  <img
+    src={pathFor("figures/mini-capstone-vignette.png")}
+    alt="実験結果を記録するクリップボード"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 9　考え方</strong>
+    学習の記録、変更前の予測、測定条件を一つの報告にまとめます。
+  </figcaption>
+</figure>
+
+<div data-testid="math-block" data-math-id="factor">
+
+$$
+r=\max(e/m,m/e)
+$$
+
+<MathExplain
+  kind="factor"
+  inputs='{"e":8,"m":12}'
+  result='{"value":1.5}'
+  purpose="予測が大きくても小さくても同じ基準で比べます。"
+  steps="見積もり e と実測 m を同じ単位に直します。|大きい方を小さい方で割り、1.5倍を超えたら理由を探します。"
+  example="見積もり8分で実測12分なら、12を8で割って @ 倍です。この境界では理由は任意です。"
+/>
+
+</div>
+
+<CapstoneForm client:only="react" />

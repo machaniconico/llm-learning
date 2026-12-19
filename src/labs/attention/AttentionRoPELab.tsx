@@ -579,12 +579,17 @@ export default function Lab() {
       );
     mark(missionStep);
     set(next);
-    void db.table("labProgress").put({
-      labId,
-      missionStep,
-      completed: missionStep === 3,
-      state: next,
-      updatedAtMs: Date.now(),
+    void db.transaction("rw", "labProgress", async () => {
+      const rows = db.table("labProgress");
+      const previous = await rows.get(labId);
+      const progress = Math.max(missionStep, previous?.missionStep ?? 0);
+      await rows.put({
+        labId,
+        missionStep: progress,
+        completed: progress === 3,
+        state: { ...previous?.state, ...next },
+        updatedAtMs: Date.now(),
+      });
     });
   }
   const config = {

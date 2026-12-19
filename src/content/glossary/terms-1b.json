@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "scope": [
+    "M1-AUTOGRAD",
+    "M2-BPE",
+    "M4-GPT",
+    "M5-TRAIN",
+    "M6-SAMPLE",
+    "M7-SCALE",
+    "M8-EVAL"
+  ],
+  "terms": [
+    {
+      "id": "m1-concept",
+      "ja": "自動微分",
+      "en": "Automatic differentiation",
+      "definedIn": "M1-AUTOGRAD"
+    },
+    {
+      "id": "m2-concept",
+      "ja": "バイト対符号化",
+      "en": "Byte pair encoding",
+      "definedIn": "M2-BPE"
+    },
+    {
+      "id": "m4-concept",
+      "ja": "残差接続",
+      "en": "Residual connection",
+      "definedIn": "M4-GPT"
+    },
+    {
+      "id": "m5-concept",
+      "ja": "勾配クリッピング",
+      "en": "Gradient clipping",
+      "definedIn": "M5-TRAIN"
+    },
+    {
+      "id": "m6-concept",
+      "ja": "温度調整",
+      "en": "Temperature scaling",
+      "definedIn": "M6-SAMPLE"
+    },
+    {
+      "id": "m7-concept",
+      "ja": "規模則",
+      "en": "Scaling law",
+      "definedIn": "M7-SCALE"
+    },
+    {
+      "id": "m8-concept",
+      "ja": "標準誤差",
+      "en": "Standard error",
+      "definedIn": "M8-EVAL"
+    }
+  ]
+}

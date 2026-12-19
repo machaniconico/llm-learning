@@ -1,0 +1,254 @@
+---
+id: "M8-EVAL"
+slug: "m8-eval-statistics"
+revision: 1
+phase: 4
+title: "評価の統計"
+titleEn: "Evaluation Statistics"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M5-TRAIN"]
+objectives:
+  [
+    {
+      "id": "derive",
+      "description": "正答率の標準誤差を計算する",
+      "competency": "C1",
+    },
+    {
+      "id": "implement",
+      "description": "正答率の揺れ、復元抽出による区間、対応を使う場合と使わない場合の差を実装します。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "同じ設問を使った二つのモデルをどう比較しますか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m8-eval-statistics" },
+    "debug":
+      {
+        "caseIds":
+          [
+            "case-01",
+            "case-02",
+            "case-03",
+            "case-04",
+            "case-05",
+            "case-06",
+            "case-07",
+            "case-08",
+            "case-09",
+            "case-10",
+            "case-11",
+            "case-12",
+          ],
+        "predictionRequired": true,
+      },
+    "estimate": { "drillIds": ["drill-0"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m8-eval-statistics"] },
+  }
+labIds: ["m8-eval-statistics"]
+sources:
+  [
+    {
+      "ref": "Dror et al. (2018), The Hitchhiker’s Guide to Testing Statistical Significance in Natural Language Processing",
+      "pointer": "§2　検定の考え方",
+    },
+    {
+      "ref": "Efron and Tibshirani (1993), An Introduction to the Bootstrap",
+      "pointer": "§6　ばらつきの推定",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import {
+  id,
+  starterCode,
+  hiddenTests,
+} from "../exercises/m8-eval-statistics.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+
+<section id="stage-intuition">
+
+## 01　2ポイントの差を信じていい？
+
+標準誤差（Standard error）は、同じ方法で問題を取り直したときに、正答率などの推定値がどれくらい散らばるかの目安です。
+
+10問で8問正解したモデルと、1000問で800問正解したモデル。どちらも80%ですが、前者は一問の違いで10ポイント動きます。新しく問題を選んだときにどれくらい揺れるか、独立に選んだ正誤問題を例に計算します。
+
+<figure data-figure-id="m8-eval-statistics-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m8-eval-statistics-vignette.png")}
+    alt="同じ項目に対応する二組のカウンター"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 8　考え方</strong>
+    同じ問題への二つの回答を一組として残すと、問題の難しさが共通していたことを利用できます。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="SE">SE　正答率の標準誤差</button>
+
+<div data-testid="math-block" data-math-id="rate">
+
+$$
+\hat p=k/n
+$$
+
+<MathExplain
+  kind="rate"
+  inputs='{"k":8,"n":10}'
+  result='{"value":0.8}'
+  purpose="異なる問題数でも比べられるように割合に直します。"
+  steps="正解を1、不正解を0として足すと正解数 k になります。|問題数 n で割って一問あたりの平均にします。"
+  example="10問中8問なら @。100倍して80%です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="se">
+
+$$
+SE=\sqrt{\hat p(1-\hat p)/n}
+$$
+
+<MathExplain
+  kind="se"
+  inputs='{"p":0.5,"n":25}'
+  result='{"value":0.1}'
+  purpose="正答率の揺れ幅を計算します。"
+  steps="正誤のばらつきは正答率と誤答率の積で見積もります。|独立な n 問の平均なので分散を n で割り、元の単位に戻すため平方根を取ります。"
+  example="正答率が半分、25問なら0.25を25で割った0.01の平方根は @ です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="margin">
+
+$$
+w\simeq1.96\,SE
+$$
+
+<MathExplain
+  kind="margin"
+  inputs='{"p":0.5,"n":100}'
+  result='{"value":0.098}'
+  purpose="正規近似が使える場合に95%信頼区間の片側の幅を見積もります。"
+  steps="標準正規分布の中央95%はおよそ左右1.96までです。|この数を標準誤差に掛けて、正答率から左右に広げます。"
+  example="100問中50問正解なら揺れは0.05。片側は約 @ で、区間は約40.2%から59.8%です。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m8-se"
+  kind="se"
+  variable="n"
+  settings={[25, 100, 400, 1600]}
+  inputs={{ p: 0.5 }}
+  caption="正答率を半分とした場合。左から25、100、400、1600問で、問題数を4倍にすると揺れは半分になります。"
+/>
+
+| 対象     | 形・個数    | 費用の目安     |
+| -------- | ----------- | -------------- |
+| 正誤の列 | n 個        | 集計は一巡     |
+| 復元抽出 | n 個を R 回 | 約 nR 回の抽出 |
+
+<Derive client:only="react" slug="m8-eval-statistics" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+ブートストラップ（Bootstrap）は一度引いた問題も戻して同じ数だけ引き、統計量の分布を近似します。95%とは同じ手続きを繰り返したとき真の値を含む割合の目標です。小標本や端に近い正答率では近似のずれに注意してください。
+
+<CourseLab client:only="react" slug="m8-eval-statistics" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+正答率の揺れ、復元抽出による区間、対応を使う場合と使わない場合の差を実装します。
+
+```python
+differences = np.asarray(a) - np.asarray(b)
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      独立な二群なら、a の平均から b の平均を引き、標準誤差 se で割って z
+      を求めます。差 0.02、標準誤差 0.01 なら z は 2 です。
+    </li>
+    <li>
+      同じ問題を解いたときは、b だけが正解した件数を n01、a だけが正解した件数を
+      n10 とします。不一致が 0 件なら、分母が 0 になるので計算を止めます。 1
+      件以上なら、件数の差を二乗して不一致の合計で割ります。例えば n01 が 3、n10
+      が 1 なら、差の二乗は 4、合計も 4 なので、統計量は 1 です。
+    </li>
+    <li>
+      復元抽出で作った平均の配列 means から、np.quantile で下端 lo と上端 hi
+      を取り出します。中央 95% を残すなら、下から 2.5% と 97.5% の位置です。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+有意差が出なくても同じ性能だとは限りません。差を見つける確率が検出力（Power）です。どれだけの差を拾いたいかと、見落としを許す割合を決めてから必要な問題数を計算します。
+
+<LessonDiagram
+  client:load
+  id="m8-se-proportion"
+  kind="se"
+  variable="p"
+  settings={[0.1, 0.3, 0.5, 0.7, 0.9]}
+  inputs={{ n: 100 }}
+  caption="100問の正答率を左から10、30、50、70、90%にした場合。半々付近で最もばらつきます。"
+/>
+
+<Debug client:load slug="m8-eval-statistics" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Dror et al. (2018), The Hitchhiker’s Guide to Testing Statistical Significance in Natural Language Processing　§2　検定の考え方</li>
+<li>Efron and Tibshirani (1993), An Introduction to the Bootstrap　§6　ばらつきの推定</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m8-eval-statistics" />
+
+</section>

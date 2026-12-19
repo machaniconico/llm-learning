@@ -84,7 +84,14 @@ export function createPythonClient(onResponse: (r: PythonResponse) => void) {
         )
           return;
         active = undefined;
-        if (r.type === "error" || r.mode === "grade") dispose();
+        if (r.type === "error") dispose();
+        else if (r.mode === "grade") {
+          // Keep the sandbox mounted for inspection, but retire the interpreter
+          // that has seen the grading harness before accepting any further code.
+          port?.postMessage({ type: "stop" });
+          port?.close();
+          port = undefined;
+        }
         onResponse(r);
       };
       iframe.contentWindow!.postMessage({ type: "init", assets }, "*", [
@@ -104,7 +111,7 @@ export function createPythonClient(onResponse: (r: PythonResponse) => void) {
     run(req: PythonRequest) {
       if (active) return;
       // Never grade inside an interpreter modified by an earlier practice run.
-      if (req.type === "grade") dispose();
+      if (req.type === "grade" || !port) dispose();
       active = pythonRunRequestSchema.parse(req);
       if (port) port.postMessage(active);
       else void init();

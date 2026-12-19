@@ -1,0 +1,247 @@
+---
+id: "M5-TRAIN"
+slug: "m5-training-bugzoo"
+revision: 1
+phase: 2
+title: "学習と診断"
+titleEn: "Training & Bug Zoo"
+tracks: ["common", "research", "systems"]
+prerequisites: ["M4-GPT"]
+objectives:
+  [
+    { "id": "derive", "description": "学習率を計算する", "competency": "C1" },
+    {
+      "id": "implement",
+      "description": "AdamW の平均と二乗平均を偏り補正し、重みの縮小を勾配と別に適用します。",
+      "competency": "C2",
+    },
+    {
+      "id": "explain",
+      "description": "検証損失が急に改善したとき最初に何を確認しますか。",
+      "competency": "C3",
+    },
+  ]
+ladder:
+  {
+    "derive": { "itemIds": ["blank-0", "blank-1"] },
+    "implement": { "exerciseId": "m5-training-bugzoo" },
+    "debug":
+      {
+        "caseIds":
+          [
+            "case-01",
+            "case-02",
+            "case-03",
+            "case-04",
+            "case-05",
+            "case-06",
+            "case-07",
+            "case-08",
+          ],
+        "predictionRequired": true,
+      },
+    "estimate": { "drillIds": ["drill-0"], "toleranceLog10": 0.18 },
+    "defend": { "promptIds": ["design-m5-training-bugzoo"] },
+  }
+labIds: ["m5-training-bugzoo"]
+sources:
+  [
+    {
+      "ref": "Kingma and Ba (2015), Adam",
+      "pointer": "§2　移動平均と偏り補正",
+    },
+    {
+      "ref": "Loshchilov and Hutter (2019), Decoupled Weight Decay Regularization",
+      "pointer": "§2　重みの減衰を分離",
+    },
+  ]
+timeBudgetMin: 60
+tier: "A"
+---
+
+import { Derive, Debug, Assess } from "../../components/Ladder";
+import MathExplain from "../../components/MathExplain";
+import LessonDiagram from "../../components/LessonDiagram";
+import CourseLab from "../../labs/CourseLab";
+import {
+  id,
+  starterCode,
+  hiddenTests,
+} from "../exercises/m5-training-bugzoo.json";
+import Exercise from "../../components/Exercise";
+import { pathFor } from "../../paths";
+
+<section id="stage-intuition">
+
+## 01　損失が下がれば安心？
+
+勾配クリッピング（Gradient clipping）は、更新に使う傾きの大きさが上限を超えたとき、方向を保って短くする操作です。
+
+予測し、損失を求め、勾配を戻して重みを更新する。この反復で、変化が大きすぎれば谷を飛び越えます。逆に、答えを先に読める実装なら小さな損失でも未知の文には通用しません。
+
+<figure data-figure-id="m5-training-bugzoo-vignette" class="vignette">
+  <img
+    src={pathFor("figures/m5-training-bugzoo-vignette.png")}
+    alt="虫眼鏡で鎖の異常を探す様子"
+  />
+  <figcaption>
+    <strong data-figure-label="">図 5　考え方</strong>
+    鎖のどこが外れたかを一か所ずつ調べます。複数の条件を同時に変えると原因が分かりません。
+  </figcaption>
+</figure>
+
+</section>
+
+<section id="stage-derive">
+
+## 02　小さな例で式を追う
+
+<button data-notation-id="eta">η　学習率</button>
+
+<div data-testid="math-block" data-math-id="norm">
+
+$$
+s=\sqrt{\sum_i g_i^2}
+$$
+
+<MathExplain
+  kind="norm"
+  inputs='{"g":[3,4],"max":2.5}'
+  result='{"value":5}'
+  purpose="重み全部の傾きを一本の矢印と考え、長さを測ります。"
+  steps="正負が打ち消し合わないよう各成分を二乗します。|二乗した結果を全部足し、平方根を取ります。"
+  example="3と4なら9＋16の平方根で @ です。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="clip">
+
+$$
+g'_i=g_i\min(1,c/s)
+$$
+
+<MathExplain
+  kind="clip"
+  inputs='{"g":[3,4],"max":2.5}'
+  result='{"value":1.5}'
+  purpose="向きを変えずに長さを上限 c に収めます。"
+  steps="長さが0なら何もしません。ほかは上限を長さで割ります。|倍率が1より小さいときだけ全部に掛けます。"
+  example="長さ5を2.5に収めるため半分にします。最初の3は @ になります。"
+/>
+
+</div>
+
+<div data-testid="math-block" data-math-id="warmup">
+
+$$
+\eta_t=\eta_{\max}t/w
+$$
+
+<MathExplain
+  kind="warmup"
+  inputs='{"t":2,"w":4,"peak":0.1}'
+  result='{"value":0.05}'
+  purpose="開始直後に大きく動かないように段階的に歩幅を広げます。"
+  steps="助走に使う回数 w で今の回数 t を割ります。|最大の学習率に進み具合を掛けます。"
+  example="4回のうち2回が終わると最大0.1の半分、@ です。"
+/>
+
+</div>
+
+<LessonDiagram
+  client:load
+  id="m5-warmup"
+  kind="warmup"
+  variable="t"
+  settings={[0, 1, 2, 3, 4]}
+  inputs={{ peak: 0.1, w: 4 }}
+  caption="助走の0回目から4回目までの学習率。以後は余弦に沿って緩やかに減らします。"
+/>
+
+| 対象     | 形・個数          | 費用の目安 |
+| -------- | ----------------- | ---------- |
+| 勾配     | 重み P 個と同じ形 | P 個       |
+| 移動平均 | 一次と二次        | 2P 個      |
+
+<Derive client:only="react" slug="m5-training-bugzoo" />
+</section>
+
+<section id="stage-lab">
+
+## 03　手を動かして確かめる
+
+正常例を重ねて、最初に差が開いた場所を探します。形だけで決めず、下の設問でログや実装の情報と照合してください。
+
+<CourseLab client:only="react" slug="m5-training-bugzoo" />
+</section>
+
+<section id="stage-implement">
+
+## 04　式をコードに写す
+
+AdamW の平均と二乗平均を偏り補正し、重みの縮小を勾配と別に適用します。
+
+```python
+m = beta1 * m + (1 - beta1) * grad
+m_hat = m / (1 - beta1 ** t)
+```
+
+<details>
+  <summary>実装のヒントを読む</summary>
+  <ol>
+    <li>
+      補正した平均 mh を、補正した二乗平均 vh の平方根に eps
+      を足した数で割ります。結果が update
+      です。重みを少し縮める処理は、次の行で別に行っています。
+    </li>
+    <li>
+      助走後の進み具合 t を 0 から 1 まで動かすと、π に t を掛けた角度の余弦は 1
+      から −1 に変わります。1
+      を足して半分にすると、最大値と最小値の差に掛ける割合になります。
+    </li>
+    <li>
+      長さが上限以下なら倍率 scale は 1 のままです。長さが 5 で上限 2
+      なら全成分を 2/5 倍します。長さ 0 のときに割り算をしないようにします。
+    </li>
+  </ol>
+</details>
+
+<Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
+</section>
+
+<section id="stage-break">
+
+## 05　どこで壊れたか
+
+平均は0から始めるので、最初の寄与は本来の一部だけです。t 回目に残る初期値の割合を1から引いた数で割り、偏りを補正します。二乗平均も同様です。重みの縮小分を平均に混ぜると AdamW の更新になりません。
+
+<LessonDiagram
+  client:load
+  id="m5-clip"
+  kind="clip"
+  variable="max"
+  settings={[1, 2, 3, 4, 5, 6]}
+  inputs={{ g: [3, 4] }}
+  caption="同じ矢印の上限を左から1〜6に変えた最初の成分。元の長さ5を超えても拡大しません。"
+/>
+
+<Debug client:load slug="m5-training-bugzoo" />
+
+### 原典を読む
+
+<ul data-testid="paper-lineage">
+<li>Kingma and Ba (2015), Adam　§2　移動平均と偏り補正</li>
+<li>Loshchilov and Hutter (2019), Decoupled Weight Decay Regularization　§2　重みの減衰を分離</li>
+</ul>
+</section>
+
+<section id="stage-estimate-defend">
+
+## 06　見積もりと設計の説明
+
+単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<Assess client:only="react" slug="m5-training-bugzoo" />
+
+</section>

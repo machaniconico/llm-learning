@@ -1,5 +1,5 @@
 import { defineConfig } from "@playwright/test";
-const port = Number(process.env.PLAYWRIGHT_PORT ?? 4321);
+const port = Number(process.env.PLAYWRIGHT_PORT ?? 4535);
 const baseURL = `http://127.0.0.1:${port}/llm-learning/`;
 export default defineConfig({
   testDir: "tests/e2e",
@@ -13,6 +13,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never" }]],
   use: { baseURL, trace: "retain-on-failure" },
   webServer: {
+    env: { PLAYWRIGHT_PORT: String(port) },
     command: "pnpm exec tsx scripts/serve.ts",
     wait: { stdout: /Serving dist/ },
   },

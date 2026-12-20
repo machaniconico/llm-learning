@@ -15,13 +15,13 @@ const {data}=entry
 const current=fromSlug(data.slug)
 const next=course[current.number]
 ---
-<Layout title={'Phase '+data.phase+' / M'+current.number}>
+<Layout slug={data.slug} minutes={data.timeBudgetMin} title={'Phase '+data.phase+' / M'+current.number}>
 <article>
-<div class="eyebrow">Module 0{current.number}　·　{data.timeBudgetMin} min</div>
+<div class="eyebrow row">Module 0{current.number}<span aria-hidden="true">·</span>{data.timeBudgetMin} min</div>
 <h1>{data.title}</h1>
 <p class="muted">{data.titleEn}</p>
 <Prerequisites client:load slug={data.slug}/>
 <Content/>
-<a class="primary" href={pathFor(next?'learn/'+next.slug:'capstone')}>{next?'次の章へ　'+next.title:'最終課題へ'}</a>
+<a class="primary" href={pathFor(next?'learn/'+next.slug:'capstone')}>{next?'次の章へ '+next.title:'最終課題へ'}</a>
 </article>
 </Layout>

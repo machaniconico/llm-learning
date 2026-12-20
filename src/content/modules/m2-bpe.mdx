@@ -46,8 +46,10 @@ tier: "A"
 ---
 
 import { Derive, Debug, Assess } from "../../components/Ladder";
+import TokenBoundaries from "../../components/diagrams/m2/TokenBoundaries";
+import BpeMerge from "../../components/diagrams/m2/BpeMerge";
+import CompressionCost from "../../components/diagrams/m2/CompressionCost";
 import MathExplain from "../../components/MathExplain";
-import LessonDiagram from "../../components/LessonDiagram";
 import CourseLab from "../../labs/CourseLab";
 import { id, starterCode, hiddenTests } from "../exercises/m2-bpe.json";
 import Exercise from "../../components/Exercise";
@@ -71,6 +73,8 @@ import { pathFor } from "../../paths";
     二つをはめた部品にも新しい番号を振ります。分解の手順を残せば、元の部品に戻せます。
   </figcaption>
 </figure>
+
+<TokenBoundaries />
 
 </section>
 
@@ -131,15 +135,7 @@ $$
 
 </div>
 
-<LessonDiagram
-  client:load
-  id="m2-vocabulary"
-  kind="vocabulary"
-  variable="merges"
-  settings={[0, 1, 2]}
-  inputs={{ text: "abab" }}
-  caption="abab の結合が0、1、2回のときの語彙数。新しい部品が一つずつ増えます。"
-/>
+<CompressionCost client:load />
 
 | 対象       | 形・個数 | 費用の目安        |
 | ---------- | -------- | ----------------- |
@@ -193,15 +189,7 @@ pairs = list(zip(ids, ids[1:]))
 
 同頻度なら左の番号が小さい方、さらに同じなら右が小さい方を先にします。重なった組は左から使用し、同じ位置を二度使いません。
 
-<LessonDiagram
-  client:load
-  id="m2-compression"
-  kind="compression"
-  variable="merges"
-  settings={[0, 1, 2]}
-  inputs={{ text: "abab" }}
-  caption="同じ順に、1記号あたりのバイト数。こちらは結合で倍ずつになります。"
-/>
+<BpeMerge client:load />
 
 <Debug client:load slug="m2-bpe" />
 

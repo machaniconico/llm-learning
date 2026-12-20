@@ -24,6 +24,9 @@ export default function Exercise({
 }) {
   const hints = lessonKey(exercise.id).tabs;
   const [tab, setTab] = useState(0),
+    [mounted, setMounted] = useState(false),
+    [confirmReset, confirm] = useState(false),
+    [preparing, prepare] = useState(false),
     [status, setStatus] = useState<keyof typeof states>("idle"),
     [output, setOutput] = useState(""),
     [error, setError] = useState(""),
@@ -39,19 +42,25 @@ export default function Exercise({
     const el = host.current!;
     let alive = true;
     async function mount() {
-      const [{ basicSetup, EditorView }, { python }, draft] = await Promise.all(
-        [
-          import("codemirror"),
-          import("@codemirror/lang-python"),
-          db
-            .table("codeDrafts")
-            .get(exercise.id)
-            .catch(() => {
-              warnDraft(true);
-              return undefined;
-            }),
-        ],
-      );
+      const [
+        { basicSetup, EditorView },
+        { python },
+        { syntaxHighlighting },
+        { classHighlighter },
+        draft,
+      ] = await Promise.all([
+        import("codemirror"),
+        import("@codemirror/lang-python"),
+        import("@codemirror/language"),
+        import("@lezer/highlight"),
+        db
+          .table("codeDrafts")
+          .get(exercise.id)
+          .catch(() => {
+            warnDraft(true);
+            return undefined;
+          }),
+      ]);
       if (!alive) return;
       editor.current = new EditorView({
         parent: el,
@@ -59,6 +68,7 @@ export default function Exercise({
         extensions: [
           basicSetup,
           python(),
+          syntaxHighlighting(classHighlighter),
           EditorView.contentAttributes.of({ "aria-label": "Python コード" }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged)
@@ -76,6 +86,7 @@ export default function Exercise({
           }),
         ],
       });
+      setMounted(true);
       editor.current.scrollDOM.tabIndex = 0;
       editor.current.scrollDOM.setAttribute(
         "aria-label",
@@ -95,6 +106,7 @@ export default function Exercise({
     observer.observe(el);
     client.current = createPythonClient(async (r) => {
       if (r.type === "ready") {
+        prepare(false);
         setOutput("");
         return;
       }
@@ -155,6 +167,8 @@ export default function Exercise({
       setOutput("コード上限は 64 KiB です");
       return;
     }
+    confirm(false);
+    prepare(type === "grade" || !client.current?.ready);
     setStatus("running");
     client.current?.run({
       type,
@@ -234,12 +248,17 @@ export default function Exercise({
       <h4>NumPy 実装演習</h4>
       <div data-testid="python-editor" ref={host} />
       <div className="row">
-        <button data-testid="python-run" onClick={() => run("run")}>
+        <button
+          disabled={!mounted || status === "running"}
+          data-testid="python-run"
+          onClick={() => run("run")}
+        >
           <Play />
           実行
         </button>
         <button
           className="primary"
+          disabled={!mounted || status === "running"}
           data-testid="python-grade"
           onClick={() => run("grade")}
         >
@@ -258,15 +277,61 @@ export default function Exercise({
           <Square />
           停止
         </button>
+        <button
+          disabled={!mounted || status === "running"}
+          aria-expanded={confirmReset}
+          onClick={() => confirm(!confirmReset)}
+        >
+          初期コードに戻す
+        </button>
       </div>
+      {confirmReset && (
+        <div className="row">
+          <p>現在の下書きを初期コードで置き換えますか？</p>
+          <button
+            onClick={() => {
+              confirm(false);
+              editor.current?.focus();
+            }}
+          >
+            キャンセル
+          </button>
+          <button
+            onClick={() => {
+              const view = editor.current!;
+              view.dispatch({
+                changes: {
+                  from: 0,
+                  to: view.state.doc.length,
+                  insert: exercise.starterCode,
+                },
+                selection: { anchor: 0 },
+                scrollIntoView: true,
+              });
+              confirm(false);
+              setResult(undefined);
+              setOutput("");
+              setError("");
+              warnGrade(false);
+              setStatus("idle");
+              view.focus();
+            }}
+          >
+            戻す
+          </button>
+        </div>
+      )}
       <p
         data-testid="python-status"
         data-status={status}
         data-error-code={error || undefined}
         role="status"
       >
-        {states[status]}{" "}
-        {status === "running" ? "（初回は NumPy を読み込みます）" : ""}
+        {status !== "running"
+          ? states[status]
+          : preparing
+            ? "ランタイム準備中 (Pyodide/NumPy)"
+            : "テスト実行中 (上限 5.0 秒)"}
       </p>
       {draftError && (
         <p role="alert">

@@ -1,3 +1,5 @@
+import { attentionLabConfig } from "../../numerics/lab-attention";
+import { useThemeTokens } from "../../components/diagrams/hooks/useThemeTokens";
 import { useState, useRef, useEffect, useMemo } from "react";
 import * as Slider from "@radix-ui/react-slider";
 import { line } from "d3-shape";
@@ -72,6 +74,7 @@ function Orbit({ m, i }: Settings) {
   const [camera, rotate] = useState({ yaw: 0.4, pitch: 0.34 }),
     [error, setError] = useState(""),
     [attempt, retry] = useState(0);
+  const theme = useThemeTokens();
   const canvas = useRef<HTMLCanvasElement>(null),
     client = useMemo(simulation, []);
   const [result, show] = useState({
@@ -133,7 +136,7 @@ function Orbit({ m, i }: Settings) {
     c.arc(p.x, p.y, 10, 0, 2 * Math.PI);
     c.fillStyle = color;
     c.fill();
-  }, [point, i, m, error, camera]);
+  }, [point, i, m, error, camera, theme]);
   return (
     <>
       <div className="pair">
@@ -592,19 +595,7 @@ export default function Lab() {
       });
     });
   }
-  const config = {
-    variant,
-    batch: 1,
-    seqLen: 8192,
-    dModel: 4096,
-    numHeads: 32,
-    headDim: 128,
-    layers: 32,
-    numKvHeads: variant === "mqa" ? 1 : variant === "gqa" ? 8 : 32,
-    latentDim: 512,
-    ropeDim: 64,
-    bytesPerElement: 2,
-  };
+  const config = attentionLabConfig(variant);
   const kv = kvCacheBytes(config, config),
     params = attentionWeightParams(config) * 2;
   return (

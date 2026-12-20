@@ -38,7 +38,7 @@ export function Mix() {
                 width="126"
                 height="16"
                 rx="2"
-                fill="var(--color-border)"
+                fill="var(--color-diagram-track)"
               />
               <rect
                 x="86"
@@ -110,7 +110,7 @@ export function Scaling() {
                     y="-12"
                     width="210"
                     height="13"
-                    fill="var(--color-border)"
+                    fill="var(--color-diagram-track)"
                   />
                   <rect
                     x="62"

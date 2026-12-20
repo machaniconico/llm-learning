@@ -1,6 +1,6 @@
 import { positive } from "./matrix";
 import { kvCacheBytes } from "./cost-models";
-export function probabilities(
+function temperatureWeights(
   logits: number[],
   temperature: number,
   k: number,
@@ -30,29 +30,86 @@ export function probabilities(
         : (x - logits[best]!) / temperature,
     ),
   );
-  function normalize() {
-    const sum = weights.reduce((a, b) => a + b, 0);
-    weights.forEach((w, i) => (weights[i] = w / sum));
-  }
-  normalize();
+  normalize(weights);
+  return weights;
+}
+
+function normalize(weights: number[]) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  weights.forEach((w, i) => (weights[i] = w / sum));
+}
+
+// All indices refer to the original logits, including ties.
+function filterCandidates(
+  weights: number[],
+  k: number,
+  p: number,
+  trace: boolean,
+) {
   const order = weights.map((_, i) => i);
   const compare = (a: number, b: number) => weights[b]! - weights[a]! || a - b;
   order.sort(compare);
-  if (k > 0 && k < order.length) {
-    for (const i of order.splice(k)) weights[i] = 0;
-    normalize();
+  const ranked = trace ? order.slice() : [];
+  const excludedByK = k > 0 ? order.splice(k) : [];
+  if (excludedByK.length) {
+    for (const i of excludedByK) weights[i] = 0;
+    normalize(weights);
   }
-  if (p < 1) {
+  const afterTopK = trace ? weights.slice() : [];
+  const cumulative: number[] = [],
+    excludedByP: number[] = [];
+  if (p < 1 || trace) {
     order.sort(compare);
     let mass = 0;
     for (const i of order) {
-      if (mass >= p) weights[i] = 0;
-      else mass += weights[i]!;
+      const w = weights[i]!;
+      if (p < 1 && mass >= p) {
+        weights[i] = 0;
+        if (trace) excludedByP.push(i);
+      }
+      mass += w;
+      if (trace) cumulative.push(mass);
     }
-    normalize();
+    if (p < 1) normalize(weights);
   }
-  return weights;
+  return {
+    ranked,
+    excludedByK,
+    afterTopK,
+    topKOrder: order,
+    cumulative,
+    excludedByP,
+    afterTopP: weights,
+  };
 }
+
+export function probabilities(
+  logits: number[],
+  temperature: number,
+  k: number,
+  p: number,
+) {
+  const weights = temperatureWeights(logits, temperature, k, p);
+  if (temperature === 0) return weights;
+  return filterCandidates(weights, k, p, false).afterTopP;
+}
+
+/** Distributions stay in input order. Cumulative mass follows topKOrder. */
+export function samplingTrace(
+  logits: number[],
+  temperature: number,
+  k: number,
+  p: number,
+) {
+  const afterTemperature = temperatureWeights(logits, temperature, k, p);
+  return {
+    logits: logits.slice(),
+    original: temperatureWeights(logits, 1, 0, 1),
+    afterTemperature,
+    ...filterCandidates(afterTemperature.slice(), k, p, true),
+  };
+}
+
 export function kvCacheOpCounts(seqLen: number) {
   positive(seqLen);
   return { withoutCache: (seqLen * (seqLen + 1)) / 2, withCache: seqLen };

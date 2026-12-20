@@ -103,6 +103,9 @@ export function createPythonClient(onResponse: (r: PythonResponse) => void) {
     }
   }
   return {
+    get ready() {
+      return !!port && !active;
+    },
     dispose,
     stop() {
       port?.postMessage({ type: "stop" });

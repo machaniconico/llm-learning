@@ -52,6 +52,9 @@ tier: "A"
 import { Derive, Debug, Assess } from "../../components/Ladder";
 import MathExplain from "../../components/MathExplain";
 import LessonDiagram from "../../components/LessonDiagram";
+import AreaDecomposition from "../../components/diagrams/m1/AreaDecomposition";
+import AutogradTrace from "../../components/diagrams/m1/AutogradTrace";
+import TangentFiniteDiff from "../../components/diagrams/m1/TangentFiniteDiff";
 import CourseLab from "../../labs/CourseLab";
 import { id, starterCode, hiddenTests } from "../exercises/m1-autograd.json";
 import Exercise from "../../components/Exercise";
@@ -64,6 +67,8 @@ import { pathFor } from "../../paths";
 自動微分（Automatic differentiation）は、小さな計算ごとに変化の割合を記録し、それをつないで全体の傾きを求める方法です。
 
 例えば、一辺が a の正方形の面積に、長さ a、幅 1 の帯の面積を足します。つまみが一つなら前後を測って差を取れます。つまみが百万個なら、一つずつ動かすには二百万回の計算が必要です。そこで、計算を点と線で表す計算グラフ（Computational graph）を逆にたどります。
+
+<AreaDecomposition />
 
 <figure data-figure-id="m1-autograd-vignette" class="vignette">
   <img
@@ -118,6 +123,8 @@ $$
 
 </div>
 
+<AutogradTrace client:load />
+
 <div data-testid="math-block" data-math-id="central">
 
 $$
@@ -134,6 +141,8 @@ $$
 />
 
 </div>
+
+<TangentFiniteDiff client:load />
 
 <LessonDiagram
   client:load

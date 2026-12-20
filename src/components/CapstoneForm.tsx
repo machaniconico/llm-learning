@@ -1,3 +1,5 @@
+import LossPreview from "./diagrams/capstone/LossPreview";
+import DivergencePreview from "./diagrams/capstone/DivergencePreview";
 import { firstPrediction } from "../persistence/predictions";
 import { readDecimal } from "./decimal";
 import { useState, useEffect } from "react";
@@ -68,12 +70,19 @@ export default function CapstoneForm() {
       })
       .catch(() => invalid(true));
   }, []);
+  const [curve, setCurve] = useState("");
+  const [eu, setEu] = useState("");
+  const [mu, setMu] = useState("");
+  const lossCurve = curve
+    .normalize("NFKC")
+    .trim()
+    .replace(/[,、\s]+$/, "")
+    .split(/[,、\s]+/)
+    .map((n, step) => ({ step, loss: readDecimal(n) }));
   const estimateValue = readDecimal(e),
     measuredValue = readDecimal(m);
-  const { required: needed, ratio } = capstoneDivergence(
-    estimateValue,
-    measuredValue,
-  );
+  const decision = capstoneDivergence(estimateValue, measuredValue);
+  const needed = decision.required;
   const visibleErrors = needed ? errors : errors.filter((id) => id !== "cause");
   const problem = (id: string, text: string) =>
     visibleErrors.includes(id) ? (
@@ -130,12 +139,6 @@ export default function CapstoneForm() {
           event.preventDefault();
           const data = new FormData(event.currentTarget),
             text = (key: string) => String(data.get(key) ?? "");
-          const lossCurve = text("curve")
-            .normalize("NFKC")
-            .trim()
-            .replace(/[,、\s]+$/, "")
-            .split(/[,、\s]+/)
-            .map((n, step) => ({ step, loss: readDecimal(n) }));
           const defence = prompts.map((p) => response(data, p));
           const draft = {
             lossCurve,
@@ -202,9 +205,19 @@ export default function CapstoneForm() {
         <h2>実験記録</h2>
         <label>
           損失を計測順に並べます。空白、改行、カンマで区切ってください。
-          <textarea data-testid="capstone-loss-curve" name="curve" />
+          <textarea
+            data-testid="capstone-loss-curve"
+            name="curve"
+            value={curve}
+            onChange={(ev) => setCurve(ev.target.value)}
+          />
         </label>
         {problem("loss-curve", "有限の数値を2点以上記入してください。")}
+        <LossPreview
+          values={lossCurve.map((point) => point.loss)}
+          empty={!curve.trim()}
+        />
+        <h2 id="capstone-measure">見積もりと実測</h2>
         <div className="pair">
           <div>
             <label>
@@ -218,7 +231,12 @@ export default function CapstoneForm() {
             {problem("estimate", "正の数で見積もりを記入してください。")}
             <label>
               見積もりの単位
-              <input name="eu" data-testid="capstone-estimate-unit" />
+              <input
+                name="eu"
+                value={eu}
+                onChange={(ev) => setEu(ev.target.value)}
+                data-testid="capstone-estimate-unit"
+              />
             </label>
           </div>
           <div>
@@ -233,7 +251,12 @@ export default function CapstoneForm() {
             {problem("measurement", "正の数で実測値を記入してください。")}
             <label>
               計測の単位
-              <input name="mu" data-testid="capstone-measurement-unit" />
+              <input
+                name="mu"
+                value={mu}
+                onChange={(ev) => setMu(ev.target.value)}
+                data-testid="capstone-measurement-unit"
+              />
             </label>
           </div>
         </div>
@@ -243,14 +266,14 @@ export default function CapstoneForm() {
           <textarea name="assumption" data-testid="capstone-assumption" />
         </label>
         {problem("assumption", "計算に含めたものを書いてください。")}
-        {ratio !== null && (
-          <p>
-            差の倍率　
-            <span data-testid="capstone-ratio" data-value={ratio}>
-              {ratio} 倍
-            </span>
-          </p>
-        )}
+        <DivergencePreview
+          e={estimateValue}
+          m={measuredValue}
+          empty={!e.trim() || !m.trim()}
+          eu={eu}
+          mu={mu}
+          decision={decision}
+        />
         <label>
           差が生まれた原因（{needed ? "必須" : "任意"}）
           <textarea
@@ -261,7 +284,7 @@ export default function CapstoneForm() {
           />
         </label>
         {problem("cause", "1.5倍を超えるため、原因を記述してください。")}
-        <h2>設計を説明する</h2>
+        <h2 id="capstone-design">設計を説明する</h2>
         <p>各問の回答後、すべての観点で自己評価をつけてください。</p>
         {prompts.map((p, i) => (
           <section key={p.id}>

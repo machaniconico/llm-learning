@@ -61,6 +61,7 @@ export function Experiment({
   const settings = follow
     ? ["症例 " + (caseIndex + 1) + " のまま", label]
     : ["残差接続あり・正規化は処理前", label];
+  const step = result ? 3 : saved || busy || (choice && reason.trim()) ? 2 : 1;
   const locked = !ready || busy || !!saved;
   const cached = useRef<readonly [number, number] | undefined>(undefined);
   const notify = useRef(onReveal);
@@ -154,6 +155,15 @@ export function Experiment({
       }}
     >
       <h4>{follow ? "確定用最小実験" : "条件を変える実験"}</h4>
+      <ol className="prediction-steps" aria-label="実験の手順">
+        {["結果を予測", "実験を実行して検証", "予測との差分を確認"].map(
+          (title, i) => (
+            <li key={title} aria-current={step === i + 1 ? "step" : undefined}>
+              Step {i + 1}: {title}
+            </li>
+          ),
+        )}
+      </ol>
       <p>
         小型モデルを同じ乱数で学習させます。未知の文章で測る損失はどちらが大きいでしょう。小さい方が予測は良好です。
       </p>
@@ -163,7 +173,7 @@ export function Experiment({
           data-testid={"prediction-setting-" + (i ? "b" : "a")}
           data-setting={JSON.stringify({ condition: name })}
         >
-          {i ? "B" : "A"}　{name}
+          {i ? "B" : "A"} {name}
         </p>
       ))}
       <label>
@@ -230,7 +240,7 @@ export function Experiment({
           data-revealed-at={result.log.revealedAt}
         >
           <p>
-            同じ未使用テスト文での損失　A {result.a.toPrecision(6)}　B{" "}
+            同じ未使用テスト文での損失 A {result.a.toPrecision(6)} B{" "}
             {result.b.toPrecision(6)}
           </p>
           <p

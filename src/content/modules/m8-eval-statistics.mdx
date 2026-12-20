@@ -69,7 +69,9 @@ tier: "A"
 
 import { Derive, Debug, Assess } from "../../components/Ladder";
 import MathExplain from "../../components/MathExplain";
-import LessonDiagram from "../../components/LessonDiagram";
+import SampleIntervals from "../../components/diagrams/m8/SampleIntervals";
+import PairedTable from "../../components/diagrams/m8/PairedTable";
+import BootstrapIntervals from "../../components/diagrams/m8/BootstrapIntervals";
 import CourseLab from "../../labs/CourseLab";
 import {
   id,
@@ -157,15 +159,7 @@ $$
 
 </div>
 
-<LessonDiagram
-  client:load
-  id="m8-se"
-  kind="se"
-  variable="n"
-  settings={[25, 100, 400, 1600]}
-  inputs={{ p: 0.5 }}
-  caption="正答率を半分とした場合。左から25、100、400、1600問で、問題数を4倍にすると揺れは半分になります。"
-/>
+<SampleIntervals client:load />
 
 | 対象     | 形・個数    | 費用の目安     |
 | -------- | ----------- | -------------- |
@@ -180,6 +174,8 @@ $$
 ## 03　手を動かして確かめる
 
 ブートストラップ（Bootstrap）は一度引いた問題も戻して同じ数だけ引き、統計量の分布を近似します。95%とは同じ手続きを繰り返したとき真の値を含む割合の目標です。小標本や端に近い正答率では近似のずれに注意してください。
+
+<BootstrapIntervals client:load />
 
 <CourseLab client:only="react" slug="m8-eval-statistics" />
 </section>
@@ -223,15 +219,9 @@ differences = np.asarray(a) - np.asarray(b)
 
 有意差が出なくても同じ性能だとは限りません。差を見つける確率が検出力（Power）です。どれだけの差を拾いたいかと、見落としを許す割合を決めてから必要な問題数を計算します。
 
-<LessonDiagram
-  client:load
-  id="m8-se-proportion"
-  kind="se"
-  variable="p"
-  settings={[0.1, 0.3, 0.5, 0.7, 0.9]}
-  inputs={{ n: 100 }}
-  caption="100問の正答率を左から10、30、50、70、90%にした場合。半々付近で最もばらつきます。"
-/>
+同じ問題で比較するときは、正答率の差がどの設問から生まれたかを確かめます。
+
+<PairedTable client:load />
 
 <Debug client:load slug="m8-eval-statistics" />
 

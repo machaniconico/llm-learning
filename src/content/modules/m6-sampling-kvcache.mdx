@@ -47,7 +47,9 @@ tier: "A"
 
 import { Derive, Debug, Assess } from "../../components/Ladder";
 import MathExplain from "../../components/MathExplain";
-import LessonDiagram from "../../components/LessonDiagram";
+import Temperature from "../../components/diagrams/m6/Temperature";
+import CandidateSelection from "../../components/diagrams/m6/CandidateSelection";
+import CacheGrid from "../../components/diagrams/m6/CacheGrid";
 import CourseLab from "../../labs/CourseLab";
 import {
   id,
@@ -135,15 +137,7 @@ $$
 
 </div>
 
-<LessonDiagram
-  client:load
-  id="m6-temperature"
-  kind="temperature"
-  variable="t"
-  settings={[0.5, 1, 2, 4]}
-  inputs={{ scores: [2, 0] }}
-  caption="温度を左から0.5、1、2、4にすると、先頭の確率は半分に近づきます。"
-/>
+<Temperature client:load />
 
 | 対象       | 形・個数             | 費用の目安              |
 | ---------- | -------------------- | ----------------------- |
@@ -158,6 +152,8 @@ $$
 ## 03　手を動かして確かめる
 
 まず上位 k 個に絞り、合計が1になるよう割り直します。その後、確率の高い順に足して初めて p 以上になるところまで残し、もう一度割り直します。k が0なら最初の絞り込みを省きます。
+
+<CandidateSelection client:load />
 
 <CourseLab client:only="react" slug="m6-sampling-kvcache" />
 </section>
@@ -196,15 +192,7 @@ k_all = np.concatenate([past_k, k_now], axis=-2)
 
 残した後の合計で割り直さないと、次の絞り込みに使う累積確率がずれます。また、計算位置が減っても保存領域が足りなければ速度は上がりません。
 
-<LessonDiagram
-  client:load
-  id="m6-positions"
-  kind="positions"
-  variable="t"
-  settings={[1, 2, 3, 4, 5]}
-  inputs={{}}
-  caption="保存しないときの累計処理位置。左から生成回数1〜5回です。"
-/>
+<CacheGrid client:load />
 
 <Debug client:load slug="m6-sampling-kvcache" />
 

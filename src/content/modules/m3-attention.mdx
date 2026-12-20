@@ -26,6 +26,9 @@ tier: A
 ---
 
 import { Derive, Debug, Assess } from "../../components/Ladder";
+import AttentionSteps from "../../components/diagrams/m3/AttentionSteps";
+import MaskLeak from "../../components/diagrams/m3/MaskLeak";
+import HeadSharing from "../../components/diagrams/m3/HeadSharing";
 import MathExplain from "../../components/MathExplain";
 import Lab from "../../labs/attention/AttentionRoPELab";
 import { id, starterCode, hiddenTests } from "../exercises/m3-attention.json";
@@ -77,13 +80,13 @@ import art from "../figures/generated.json";
 
 <figure data-figure-id="lookup">
   <img src={pathFor(art.figures[0].file)} alt={art.figures[0].alt} />
-  <div data-figure-label="" class="q">
+  <div data-figure-label="" data-notation-id="Q" class="q">
     Q　問い
   </div>
-  <div data-figure-label="" class="k">
+  <div data-figure-label="" data-notation-id="K" class="k">
     K　索引
   </div>
-  <div data-figure-label="" class="v">
+  <div data-figure-label="" data-notation-id="V" class="v">
     V　値
   </div>
   <figcaption>
@@ -260,6 +263,8 @@ $$
 
 <FormulaMap />
 
+<AttentionSteps client:load />
+
 ヘッド（Attention head）は、問い、索引、値を使って情報を集める一つの計算単位です。系列長（Sequence length）は、一つの入力に含まれるトークンの個数です。表では n と書きます。d_v は一つの値に含まれる数字の個数です。
 
 積和回数（Multiply-accumulate count）は、掛け算をして足す操作を何回行うかを数えたものです。出力形状は行数 × 列数の順に読みます。
@@ -326,6 +331,8 @@ KV キャッシュ（Key-value cache）は、次の語を作るたびに使い�
 ギビバイト（Gibibyte、GiB）は、1024 を 3 回掛けた 1,073,741,824 バイト分の容量です。方式を切り替え、KV キャッシュの容量がどう変わるか確かめましょう。次に位置とペアのスライダーで針の動きを試せます。
 
 <Lab client:only="react" />
+
+<HeadSharing client:load />
 </section>
 
 <section id="stage-implement">
@@ -376,6 +383,8 @@ output = weights @ v
 <Debug client:load />
 
 <MaskCheck />
+
+<MaskLeak client:load />
 
 ### 実務の落とし穴
 

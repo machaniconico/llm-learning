@@ -5,13 +5,13 @@ import {getCollection,render} from 'astro:content'
 const [entry]=await getCollection('modules',m=>m.data.id==='M3-ATTN')
 const {Content}=await render(entry!)
 ---
-<Layout title="Phase 1 / M3">
+<Layout slug={entry!.data.slug} minutes={entry!.data.timeBudgetMin} title="Phase 1 / M3">
 <article>
-<div class="eyebrow">Module 03　·　45 min</div>
+<div class="eyebrow row">Module 03<span aria-hidden="true">·</span>45 min</div>
 <h1>Attention</h1>
 <p>文の中で、今読んでいる語と関係の深い言葉をどう見つけるのでしょう。</p>
 <Content/>
-<a class="primary" href={pathFor('learn/m4-transformer-gpt')}>次の章へ　GPT の構造</a>
+<a class="primary" href={pathFor('learn/m4-transformer-gpt')}>次の章へ GPT の構造</a>
 </article>
 </Layout>
 

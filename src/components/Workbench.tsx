@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useStore } from "@nanostores/react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -24,11 +24,13 @@ import {
 import {
   $track,
   $notationInspector,
+  clearNotation,
   pinNotation,
   setTrack,
 } from "../stores/learning-store";
 import { $reviewQueue, $progressReady, $overview } from "../stores/session";
-import { lesson, pathFor } from "../paths";
+import { diagramCatalog } from "../content/diagrams/catalog";
+import { pathFor } from "../paths";
 import { symbols as baseSymbols } from "../content/glossary/notation.json";
 import { terms as baseTerms } from "../content/glossary/terms.json";
 import { papers } from "../content/glossary/papers.json";
@@ -73,60 +75,165 @@ const labels = [
 ];
 const lenses = [
   "式・実験・実装を順に進める",
-  "分散と位置表現を検証する",
-  "容量と計算量を比較する",
+  "式の前提と実験結果を検証する",
+  "実装手順と計算資源に注目する",
 ];
 type DialogName = "sidebar" | "context-rail" | "search" | "";
 function TrackSwitcher() {
   const selected = useStore($track);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    const main = document.querySelector("main")!;
+    main.dataset.track = selected;
+    const targets = {
+      unified: "article > section > h2, .diagram-heading",
+      research: '[data-testid="math-block"], .diagram-frame figcaption',
+      systems:
+        "#stage-implement > h2, #stage-estimate-defend > h2, #capstone-measure, .diagram-controls, .diagram-result b",
+    };
+    function highlight() {
+      main
+        .querySelectorAll("[data-track-focus]")
+        .forEach((el) => el.removeAttribute("data-track-focus"));
+      const nodes = main.querySelectorAll<HTMLElement>(targets[selected]);
+      nodes.forEach((el) => (el.dataset.trackFocus = selected));
+      main
+        .querySelectorAll<HTMLElement>("[data-diagram-id]")
+        .forEach((el) => (el.dataset.track = selected));
+      setCount(nodes.length);
+    }
+    highlight();
+    const observer = new MutationObserver((records) => {
+      if (
+        records.some((r) =>
+          Array.from(r.addedNodes).some(
+            (n) =>
+              n instanceof Element &&
+              (n.matches("[data-diagram-id]") ||
+                n.querySelector("[data-diagram-id]")),
+          ),
+        )
+      )
+        highlight();
+    });
+    observer.observe(main, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [selected]);
   return (
-    <div
-      className="tabs"
-      data-testid="track-switcher"
-      role="tablist"
-      aria-label="学習の視点"
-    >
-      {UI_TRACK_IDS.map((t, i) => (
-        <button
-          key={t}
-          data-testid={"track-" + t}
-          role="tab"
-          aria-selected={selected === t}
-          title={lenses[i]}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-              const next = e.currentTarget.parentElement!.children[
-                (i + (e.key === "ArrowRight" ? 1 : 2)) % 3
-              ] as HTMLButtonElement;
-              next.focus();
-              next.click();
-            }
-          }}
-          onClick={() => {
-            setTrack(t);
-            history.replaceState(
-              history.state,
-              "",
-              applyTrackToUrl(location.href, t),
-            );
-          }}
-        >
-          {["Unified", "Researcher", "Systems"][i]}
-        </button>
-      ))}
+    <div className="track-selector">
+      <div
+        className="tabs"
+        data-testid="track-switcher"
+        role="tablist"
+        aria-label="学習の視点"
+      >
+        {UI_TRACK_IDS.map((t, i) => (
+          <button
+            key={t}
+            data-testid={"track-" + t}
+            role="tab"
+            aria-selected={selected === t}
+            tabIndex={selected === t ? 0 : -1}
+            title={lenses[i]}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                const next = e.currentTarget.parentElement!.children[
+                  (i +
+                    UI_TRACK_IDS.length +
+                    (e.key === "ArrowRight" ? 1 : -1)) %
+                    UI_TRACK_IDS.length
+                ] as HTMLButtonElement;
+                next.focus();
+                next.click();
+              }
+            }}
+            onClick={() => {
+              setTrack(t);
+              history.replaceState(
+                history.state,
+                "",
+                applyTrackToUrl(location.href, t),
+              );
+            }}
+          >
+            {["Unified 総合", "Researcher 研究", "Systems 実装"][i]}
+          </button>
+        ))}
+      </div>
+      <div className="lens" aria-live="polite">
+        {lenses[UI_TRACK_IDS.indexOf(selected)]}
+        <span className="sr-only">、強調 {count} 件</span>
+      </div>
     </div>
   );
 }
+const curriculumNodes = [
+  ...course,
+  {
+    number: course.length + 1,
+    id: "capstone",
+    slug: "capstone",
+    phase: 4,
+    title: "最終課題",
+  },
+];
 function CurriculumSidebar({
   collapsed,
   toggle,
+  home,
 }: {
   collapsed: boolean;
   toggle: () => void;
+  home: boolean;
 }) {
   const { dot } = useOverview();
   const [path, select] = useState("");
   useEffect(() => select(location.pathname), []);
+  // Home groups the eight roadmap modules together, with the final project directly below.
+  const separateProject = home && !collapsed;
+  function node(m: (typeof curriculumNodes)[number]) {
+    const cap = m.id === "capstone";
+    const name = cap
+      ? "最終課題 Mini-Capstone"
+      : "M" + m.number + " " + m.title;
+    return (
+      <a
+        key={m.id}
+        className="node"
+        role={cap && separateProject ? undefined : "treeitem"}
+        aria-current={path.includes("/" + m.slug) ? "page" : undefined}
+        data-module-id={m.id}
+        data-node-id={m.phase === 1 ? m.id : undefined}
+        data-state-dot={dot(m.id)}
+        href={pathFor(cap ? m.slug : "learn/" + m.slug)}
+        aria-label={collapsed ? name : undefined}
+        title={name}
+        onKeyDown={(e) => {
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+          e.preventDefault();
+          const nodes = Array.from(
+            e.currentTarget
+              .closest("aside,.sidebar")!
+              .querySelectorAll<HTMLElement>(".node"),
+          );
+          const next =
+            e.key === "Home"
+              ? 0
+              : e.key === "End"
+                ? nodes.length - 1
+                : nodes.indexOf(e.currentTarget) +
+                  (e.key === "ArrowDown" ? 1 : -1);
+          nodes[next]?.focus();
+        }}
+      >
+        <i aria-hidden="true" />
+        <span>
+          {cap ? (collapsed ? "終" : "Mini-Capstone") : "M" + m.number}
+        </span>{" "}
+        {!collapsed && m.title}
+      </a>
+    );
+  }
   return (
     <>
       <div className="row spread">
@@ -140,128 +247,82 @@ function CurriculumSidebar({
           <PanelLeft />
         </button>
       </div>
-      {!collapsed && (
-        <>
-          {["計算の基礎", "注意機構", "モデルと学習", "推論", "計画と評価"].map(
-            (label, i) => (
-              <div className="phase" key={label}>
-                <div className="eyebrow">
-                  Phase 0{i}　{label}
-                </div>
-                <div
-                  role="tree"
-                  aria-label={label}
-                  data-testid={
-                    i === 1 ? "sidebar-tree" : "sidebar-tree-phase-" + i
-                  }
-                >
-                  {course
-                    .filter((m) => m.phase === i)
-                    .map((m) => (
-                      <a
-                        key={m.id}
-                        className="node"
-                        role="treeitem"
-                        aria-current={
-                          path.includes("/" + m.slug) ? "page" : undefined
-                        }
-                        data-module-id={m.id}
-                        data-node-id={i === 1 ? m.id : undefined}
-                        data-state-dot={dot(m.id)}
-                        href={pathFor("learn/" + m.slug)}
-                        onKeyDown={(e) => {
-                          if (
-                            !["ArrowDown", "ArrowUp", "Home", "End"].includes(
-                              e.key,
-                            )
-                          )
-                            return;
-                          e.preventDefault();
-                          const nodes = e.currentTarget
-                            .closest("aside,.sidebar")
-                            ?.querySelectorAll<HTMLElement>(
-                              '[role="treeitem"]',
-                            );
-                          nodes?.[
-                            e.key === "Home"
-                              ? 0
-                              : e.key === "End"
-                                ? 7
-                                : m.number -
-                                  1 +
-                                  (e.key === "ArrowDown" ? 1 : -1)
-                          ]?.focus();
-                        }}
-                      >
-                        <i /> M{m.number}　{m.title}
-                      </a>
-                    ))}
-                </div>
+      {["計算の基礎", "注意機構", "モデルと学習", "推論", "計画と評価"].map(
+        (label, i) => (
+          <div className="phase" key={label}>
+            {!collapsed && (
+              <div className="eyebrow row">
+                <span aria-hidden="true">Phase 0{i}</span>
+                {label}
               </div>
-            ),
-          )}
-          <nav aria-label="学習ツール">
-            <a href={pathFor()}>
-              <BookOpen />
-              ホーム
-            </a>
-            <a href={pathFor("diagnostic")}>
-              <List />
-              診断テスト
-            </a>
-            <a href={pathFor("capstone")}>
-              <Layers3 />
-              最終課題
-            </a>
-            <a href={pathFor("review")}>
-              <RotateCcw />
-              復習
-            </a>
-            <a href={pathFor("reference")}>
-              <LibraryBig />
-              記号台帳
-            </a>
-            <a href={pathFor("progress")}>
-              <ChartNoAxesColumn />
-              進捗と保存
-            </a>
-          </nav>
-        </>
+            )}
+            <div
+              role="tree"
+              aria-label={label}
+              data-testid={i === 1 ? "sidebar-tree" : "sidebar-tree-phase-" + i}
+            >
+              {(separateProject ? course : curriculumNodes)
+                .filter((m) => m.phase === i)
+                .map(node)}
+            </div>
+          </div>
+        ),
+      )}
+      {separateProject && (
+        <div className="phase">{node(curriculumNodes.at(-1)!)}</div>
+      )}
+      {!collapsed && (
+        <nav aria-label="学習ツール">
+          <a href={pathFor()}>
+            <BookOpen />
+            ホーム
+          </a>
+          <a href={pathFor("diagnostic")}>
+            <List />
+            診断テスト
+          </a>
+
+          <a href={pathFor("review")}>
+            <RotateCcw />
+            復習
+          </a>
+          <a href={pathFor("reference")}>
+            <LibraryBig />
+            記号台帳
+          </a>
+          <a href={pathFor("progress")}>
+            <ChartNoAxesColumn />
+            進捗と保存
+          </a>
+        </nav>
       )}
     </>
   );
 }
-function ContextRail({ close }: { close: () => void }) {
-  const [current, set] = useState(0),
-    pinned = useStore($notationInspector),
-    track = useStore($track);
-  const [currentLesson, selectLesson] = useState(course[2]!);
-  useEffect(
-    () =>
-      selectLesson(
-        course.find((m) => location.pathname.includes(m.slug)) ?? course[2]!,
-      ),
-    [],
-  );
-  const symbol = symbols.find((s) => s.id === pinned);
+const lessonSections = stages.map((stage, i) => ({
+  id: "stage-" + stage,
+  label: labels[i]!,
+}));
+const capSections = [
+  { id: "capstone-example", label: "倍率の考え方" },
+  { id: "capstone-record", label: "実験記録" },
+  { id: "capstone-measure", label: "見積もりと実測" },
+  { id: "capstone-design", label: "設計の説明" },
+];
+function useReadingPosition(sections: typeof lessonSections) {
+  const [current, set] = useState(0);
   useEffect(() => {
-    const sections = stages.map((stage) =>
-      document.getElementById("stage-" + stage),
-    );
+    const main = document.querySelector("main")!;
     function update() {
-      // The lab can grow after a deep link or a scroll as its worker and data load.
-      const readingLine = window.innerHeight / 2;
-      let active = 0;
-      sections.forEach((section, i) => {
-        if (section && section.getBoundingClientRect().top <= readingLine)
-          active = i;
+      let index = 0;
+      sections.forEach(({ id }, i) => {
+        const el = document.getElementById(id);
+        if (el && el.getBoundingClientRect().top <= innerHeight / 2) index = i;
       });
-      set(active);
+      set(index);
     }
     const observer = new ResizeObserver(update);
-    sections.forEach((section) => {
-      if (section) observer.observe(section);
-    });
+    observer.observe(main);
     update();
     addEventListener("scroll", update);
     addEventListener("resize", update);
@@ -270,44 +331,156 @@ function ContextRail({ close }: { close: () => void }) {
       removeEventListener("scroll", update);
       removeEventListener("resize", update);
     };
-  }, []);
+  }, [sections]);
+  return current;
+}
+function Definition({ symbol }: { symbol: (typeof symbols)[number] }) {
   return (
     <>
-      <strong>M{currentLesson.number}　学習の流れ</strong>
-      <p className="muted">{lenses[UI_TRACK_IDS.indexOf(track)]}</p>
-      <nav data-testid="stage-indicator" aria-label="教材の段階">
-        {stages.map((stage, i) => (
-          <a
-            data-stage={stage}
-            aria-current={i === current ? "step" : undefined}
-            key={stage}
-            onClick={close}
-            href={
-              pathFor("learn/" + currentLesson.slug) +
-              "?track=" +
-              track +
-              "#stage-" +
-              stage
-            }
+      <strong>
+        {symbol.id} · {symbol.name}
+      </strong>{" "}
+      <code>{symbol.shape}</code>
+      <p>
+        {symbol.nameEn} · {symbol.definition}
+      </p>
+    </>
+  );
+}
+function ContextRail({
+  close,
+  slug,
+  current,
+  minutes,
+  recent,
+  inspect,
+}: {
+  close: () => void;
+  slug?: string;
+  current: number;
+  minutes?: number;
+  recent: string[];
+  inspect: (id: string) => void;
+}) {
+  const pinned = useStore($notationInspector);
+  const symbol = symbols.find((s) => s.id === pinned);
+  const cap = slug === "mini-capstone";
+  const sections = cap ? capSections : lessonSections;
+  const lesson = course.find((m) => m.slug === slug);
+  const stage = sections[current]!.id;
+  const diagrams = diagramCatalog.filter(
+    (d) =>
+      d.slug === slug &&
+      (d.id === "CAP-03" ? "capstone-measure" : d.stage) === stage,
+  );
+  const [inline, setInline] = useState<string[]>([]);
+  useEffect(() => {
+    const section = document.getElementById(stage);
+    setInline(
+      Array.from(
+        section?.querySelectorAll<HTMLElement>("[data-notation-id]") ?? [],
+        (el) => el.dataset.notationId!,
+      ),
+    );
+  }, [stage]);
+  const related = Array.from(
+    new Set([...inline, ...diagrams.flatMap((d) => [...d.notationIds])]),
+  );
+  function chips(ids: string[]) {
+    return (
+      <div className="row">
+        {ids.map((id) => (
+          <button
+            key={id}
+            onClick={() => inspect(id)}
+            aria-pressed={id === pinned}
           >
-            <code>0{i + 1}</code>
-            {labels[i]}
-          </a>
+            {id}
+          </button>
         ))}
-      </nav>
-      <div data-testid="reference-inspector" className="inspector">
-        <div className="eyebrow">Reference</div>
+      </div>
+    );
+  }
+  return (
+    <>
+      {slug && (
+        <>
+          <strong>
+            {cap ? "最終課題" : "M" + lesson?.number + " 学習の流れ"}
+          </strong>
+          {minutes && (
+            <div className="muted">
+              残り約{" "}
+              {Math.ceil(
+                (minutes * (sections.length - current)) / sections.length,
+              )}{" "}
+              分
+            </div>
+          )}
+          <nav data-testid="stage-indicator" aria-label="教材の段階">
+            {sections.map(({ id, label }, i) => (
+              <a
+                key={id}
+                href={"#" + id}
+                data-stage={id.replace(/^stage-/, "")}
+                data-stage-state={
+                  current === i ? "current" : i < current ? "done" : "todo"
+                }
+                aria-current={current === i ? "step" : undefined}
+                onClick={close}
+              >
+                <code>0{i + 1}</code>
+                {label}
+              </a>
+            ))}
+          </nav>
+          {diagrams.length > 0 && (
+            <nav aria-label="この段階の図解" className="diagram-index">
+              <strong>この段階の図解</strong>
+              {diagrams.map((d) => (
+                <a
+                  key={d.id}
+                  href={"#" + d.id}
+                  onClick={(e) => {
+                    const target = document.getElementById(d.id);
+                    if (!target) return;
+                    e.preventDefault();
+                    close();
+                    history.pushState(null, "", "#" + d.id);
+                    requestAnimationFrame(() =>
+                      target.scrollIntoView({
+                        behavior: matchMedia("(prefers-reduced-motion: reduce)")
+                          .matches
+                          ? "instant"
+                          : "smooth",
+                      }),
+                    );
+                  }}
+                >
+                  {d.title}
+                </a>
+              ))}
+            </nav>
+          )}
+        </>
+      )}
+      <div
+        data-testid="reference-inspector"
+        className="inspector"
+        aria-live="polite"
+      >
+        <div className="eyebrow">記号の参照</div>
+        {chips(related)}
         {symbol ? (
-          <>
-            <strong>
-              {symbol.id} · {symbol.name}
-            </strong>
-            <p>{symbol.nameEn}</p>
-            <code>{symbol.shape}</code>
-            <p>{symbol.definition}</p>
-          </>
+          <Definition symbol={symbol} />
         ) : (
           <p>本文の記号を押すと、定義と形状をここに表示します。</p>
+        )}
+        {recent.length > 0 && (
+          <>
+            <small>最近の参照</small>
+            {chips(recent)}
+          </>
         )}
         <a href={pathFor("reference")}>
           記号台帳を開く <ArrowUpRight />
@@ -316,73 +489,238 @@ function ContextRail({ close }: { close: () => void }) {
     </>
   );
 }
-function SearchBox() {
+function SearchBox({
+  slug,
+  recent,
+  close,
+}: {
+  slug?: string;
+  recent: string[];
+  close: () => void;
+}) {
   const [text, query] = useState("");
-  const options = [
-    ...course.map((m) => [
-      "M" + m.number + " · " + m.title + " " + m.en,
-      pathFor("learn/" + m.slug),
-    ]),
-    ...symbols.map((s) => [
-      s.id + " · " + s.name + " " + s.nameEn,
-      pathFor("reference") + "#" + s.id,
-    ]),
-    ...terms.map((t) => [
-      [t.ja, t.en, t.alias].filter(Boolean).join(" "),
-      pathFor("reference") + "#term-" + t.id,
-    ]),
-    ...papers.map((p) => [
-      p.ref + " " + p.pointer,
-      pathFor("learn/" + p.slug) + "#stage-break",
-    ]),
-    ["Vaswani · Attention Is All You Need", lesson + "#stage-break"],
-    ["Su · RoFormer", lesson + "#stage-break"],
+  const [index, select] = useState(0);
+  const track = useStore($track);
+  const chapter = (s: string) =>
+    pathFor(s === "mini-capstone" ? "capstone" : "learn/" + s);
+  const entries = [
+    ...course.map((m) => ({
+      group: "教材",
+      title: "M" + m.number + " · " + m.title + " " + m.en,
+      href: chapter(m.slug),
+      local: m.slug === slug,
+    })),
+    {
+      group: "教材",
+      title: "最終課題 Mini-Capstone",
+      href: chapter("mini-capstone"),
+      local: slug === "mini-capstone",
+    },
+    ...diagramCatalog.map((d) => ({
+      group: "図解",
+      title: d.id + " · " + d.title,
+      href: chapter(d.slug) + "#" + d.id,
+      local: d.slug === slug,
+    })),
+    ...symbols.map((s) => ({
+      group: "記号",
+      title: s.id + " · " + s.name + " " + s.nameEn,
+      href: pathFor("reference") + "#" + s.id,
+      local:
+        recent.includes(s.id) ||
+        diagramCatalog.some(
+          (d) => d.slug === slug && d.notationIds.some((id) => id === s.id),
+        ),
+    })),
+    ...terms.map((t) => ({
+      group: "用語",
+      title: [t.ja, t.en, t.alias].filter(Boolean).join(" "),
+      href: pathFor("reference") + "#term-" + t.id,
+      local: false,
+    })),
+    ...papers.map((p) => ({
+      group: "論文",
+      title: p.ref + " " + p.pointer.replaceAll("\u3000", " "),
+      href: chapter(p.slug) + "#stage-break",
+      local: p.slug === slug,
+    })),
   ];
+  const q = text.trim().toLowerCase();
+  const options = q
+    ? entries.filter((o) => (o.group + " " + o.title).toLowerCase().includes(q))
+    : entries
+        .filter((o) => o.local || (!slug && o.group === "教材"))
+        .slice(0, 12);
+  useEffect(() => {
+    document
+      .getElementById("option-" + index)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [index, text]);
   return (
     <>
       <input
+        role="combobox"
+        aria-expanded={options.length > 0}
+        aria-controls="results"
+        aria-activedescendant={options.length ? "option-" + index : undefined}
         aria-label="教材を検索"
         data-testid="command-palette-input"
         value={text}
-        placeholder="用語・記号・論文・教材"
-        onChange={(e) => query(e.target.value)}
+        placeholder="教材・図解・記号・用語・論文"
+        onChange={(e) => {
+          query(e.target.value);
+          select(0);
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || !options.length) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            document.getElementById("option-" + index)?.click();
+          }
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            select(
+              (index + options.length + (e.key === "ArrowDown" ? 1 : -1)) %
+                options.length,
+            );
+          }
+        }}
       />
-      <div role="listbox" aria-label="検索結果">
-        {options
-          .filter(([title]) =>
-            title!.toLowerCase().includes(text.toLowerCase()),
-          )
-          .map(([title, href]) => (
-            <a role="option" aria-selected="false" key={title} href={href}>
-              {title}
-            </a>
-          ))}
+      <div
+        hidden={!options.length}
+        role="listbox"
+        id="results"
+        aria-label="検索結果"
+      >
+        {Array.from(new Set(options.map((o) => o.group))).map((group) => (
+          <div key={group} role="group" aria-label={group}>
+            <h3 aria-hidden="true" className="eyebrow">
+              {group}
+            </h3>
+            {options.map(
+              (o, i) =>
+                o.group === group && (
+                  <a
+                    role="option"
+                    tabIndex={-1}
+                    id={"option-" + i}
+                    key={i}
+                    aria-selected={i === index}
+                    href={
+                      track === "unified"
+                        ? o.href
+                        : applyTrackToUrl(
+                            new URL(o.href, location.href).href,
+                            track,
+                          )
+                    }
+                    onClick={close}
+                  >
+                    {o.title}
+                  </a>
+                ),
+            )}
+          </div>
+        ))}
       </div>
+      {!options.length && <p role="status">見つかりません</p>}
     </>
   );
 }
-export default function TopBar({ title }: { title: string }) {
+export default function TopBar({
+  title,
+  slug,
+  minutes,
+}: {
+  title: string;
+  slug?: string;
+  minutes?: number;
+}) {
+  const sections = slug === "mini-capstone" ? capSections : lessonSections;
+  const current = useReadingPosition(sections);
+  const [recent, remember] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const stored: unknown = JSON.parse(
+        sessionStorage.getItem("llm-learning:notation") ?? "[]",
+      );
+      if (Array.isArray(stored))
+        remember(
+          stored.filter((id) => symbols.some((s) => s.id === id)).slice(0, 5),
+        );
+    } catch {
+      /* Storage may be unavailable in private browsing. */
+    }
+  }, []);
+  useEffect(() => {
+    if (!recent.length) return;
+    try {
+      sessionStorage.setItem("llm-learning:notation", JSON.stringify(recent));
+    } catch {
+      /* Keep the in-memory history. */
+    }
+  }, [recent]);
+  const origin = useRef<HTMLElement | null>(null);
+  const pinned = useStore($notationInspector);
+  const symbol = symbols.find((s) => s.id === pinned);
+  function inspect(id: string) {
+    pinNotation(id);
+    remember((ids) => [id, ...ids.filter((i) => i !== id)].slice(0, 5));
+  }
+  function dismiss() {
+    clearNotation();
+    origin.current?.focus();
+    origin.current = null;
+  }
   const [drawer, open] = useState<DialogName>(""),
     [collapsed, collapse] = useState(false),
     { due, upcoming } = useStore($reviewQueue, { ssr: "initial" });
-  const description = `復習キューの内訳　期限到来 ${due.length} 件、初回予定 ${upcoming.length} 件`;
+  const description = `復習キューの内訳は期限到来 ${due.length} 件、初回予定 ${upcoming.length} 件`;
   useEffect(() => {
     setTrack(parseTrack(new URL(location.href).searchParams.get("track")));
     function key(e: KeyboardEvent) {
+      if (
+        e.key === "Escape" &&
+        innerWidth < 1280 &&
+        !document.querySelector('[role="dialog"]') &&
+        $notationInspector.get()
+      )
+        dismiss();
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         open("search");
       }
     }
     function pin(e: MouseEvent) {
-      const id = (e.target as Element)
-        .closest("button[data-notation-id]")
-        ?.getAttribute("data-notation-id");
-      if (id) {
-        pinNotation(id);
-        if (innerWidth < 1280) open("context-rail");
+      const button = (e.target as Element).closest<HTMLElement>(
+        "button[data-notation-id]",
+      );
+      if (button?.dataset.notationId) {
+        origin.current = button;
+        inspect(button.dataset.notationId);
       }
     }
+    function alignHash() {
+      const id = location.hash.slice(1);
+      if (!diagramCatalog.some((d) => d.id === id)) return;
+      const target = document.getElementById(id);
+      if (target) target.scrollIntoView();
+      else {
+        const observer = new MutationObserver(() => {
+          const frame = document.getElementById(id);
+          if (frame) {
+            observer.disconnect();
+            if (location.hash === "#" + id) frame.scrollIntoView();
+          }
+        });
+        observer.observe(document.querySelector("main")!, {
+          subtree: true,
+          childList: true,
+        });
+        return () => observer.disconnect();
+      }
+    }
+    const disconnect = alignHash();
     addEventListener("keydown", key);
     dispatchEvent(new Event("shell-ready"));
     if (document.documentElement.dataset.pendingSearch) {
@@ -391,17 +729,28 @@ export default function TopBar({ title }: { title: string }) {
     }
     addEventListener("click", pin);
     return () => {
+      disconnect?.();
       removeEventListener("keydown", key);
       removeEventListener("click", pin);
     };
   }, []);
   const sidebar = (
     <CurriculumSidebar
-      collapsed={collapsed}
+      home={title === "ホーム"}
+      collapsed={collapsed && drawer !== "sidebar"}
       toggle={() => collapse(!collapsed)}
     />
   );
-  const rail = <ContextRail close={() => open("")} />;
+  const rail = (
+    <ContextRail
+      slug={slug}
+      current={current}
+      minutes={minutes}
+      recent={recent}
+      inspect={inspect}
+      close={() => open("")}
+    />
+  );
   return (
     <>
       <header data-testid="topbar">
@@ -417,7 +766,10 @@ export default function TopBar({ title }: { title: string }) {
           <Layers3 />
           LLM-learning
         </a>
-        <span className="crumb">/　{title}</span>
+        <span className="crumb">
+          <span aria-hidden="true">/</span>
+          {title}
+        </span>
         <TrackSwitcher />
         <button
           data-testid="command-palette-button"
@@ -462,6 +814,32 @@ export default function TopBar({ title }: { title: string }) {
           <List />
         </button>
       </header>
+      {slug && (
+        <div className="stage-strip" data-testid="stage-progress-strip">
+          {current + 1} / {sections.length} {sections[current]!.label}
+          <progress
+            aria-label="現在の段階"
+            max={sections.length}
+            value={current + 1}
+          />
+        </div>
+      )}
+      {symbol && (
+        <div
+          className="mini-inspector"
+          data-testid="mini-inspector"
+          role="status"
+        >
+          <button
+            className="icon"
+            aria-label="記号の参照を閉じる"
+            onClick={dismiss}
+          >
+            <X />
+          </button>
+          <Definition symbol={symbol} />
+        </div>
+      )}
       <aside
         data-testid={drawer === "sidebar" ? undefined : "sidebar"}
         className={"side " + (collapsed ? "fold" : "")}
@@ -472,7 +850,7 @@ export default function TopBar({ title }: { title: string }) {
         data-testid={drawer === "context-rail" ? undefined : "context-rail"}
         className="rail"
       >
-        {rail}
+        {drawer !== "context-rail" && rail}
       </aside>
       <Dialog.Root
         open={!!drawer}
@@ -495,7 +873,7 @@ export default function TopBar({ title }: { title: string }) {
                   : "参照と段階"}
             </Dialog.Title>
             {drawer === "search" ? (
-              <SearchBox />
+              <SearchBox slug={slug} recent={recent} close={() => open("")} />
             ) : drawer === "sidebar" ? (
               sidebar
             ) : (
@@ -512,7 +890,7 @@ export default function TopBar({ title }: { title: string }) {
 }
 export function Home() {
   const ready = useStore($progressReady, { ssr: "initial" });
-  const { dot, active, selected } = useOverview();
+  const { active, selected } = useOverview();
   const cap = selected === "capstone",
     m = course.find((item) => item.id === selected) ?? course[2]!;
   const fig =
@@ -522,7 +900,9 @@ export function Home() {
   const track = useStore($track);
   return (
     <div className="home">
-      <div className="eyebrow">LLM-learning　/　計算から評価まで</div>
+      <div className="eyebrow row">
+        LLM-learning<span aria-hidden="true">/</span>計算から評価まで
+      </div>
       <h1 data-testid="concept-statement">
         式を導き、コードで試す。
         <br />
@@ -536,9 +916,14 @@ export function Home() {
         >
           <div>
             <div className="eyebrow">
-              {cap
-                ? "Capstone"
-                : "Module 0" + m.number + "　·　Phase 0" + m.phase}
+              {cap ? (
+                "Capstone"
+              ) : (
+                <span className="row">
+                  Module 0{m.number}
+                  <span aria-hidden="true">·</span>Phase 0{m.phase}
+                </span>
+              )}
             </div>
             <h2>{cap ? "最終課題" : m.title}</h2>
             <p>{lenses[UI_TRACK_IDS.indexOf(track)]}</p>
@@ -562,47 +947,129 @@ export function Home() {
       ) : (
         <p role="status">進捗を読み込んでいます。</p>
       )}
-      <div data-testid="dag-roadmap" className="roadmap">
-        <h2>学習ロードマップ</h2>
-        <div className="map-grid">
-          {course.map((item) => (
-            <a
-              key={item.id}
-              href={pathFor("learn/" + item.slug)}
-              data-node-id={item.number === 3 ? item.id : undefined}
-              data-module-id={item.id}
-              data-state-dot={dot(item.id)}
-            >
-              <i />
-              <span>
-                M{item.number}　{item.title}
-                <small>
-                  {item.prerequisites.length ? "関連 " : "用語の起点"}
-                  {item.prerequisites.map((p) => (
-                    <span
-                      data-testid="dag-edge"
-                      data-from={p}
-                      data-to={item.id}
-                      key={p}
-                    >
-                      {p.slice(0, 2)}{" "}
-                    </span>
-                  ))}
-                </small>
-              </span>
-              <span className="sr-only">
-                {
-                  {
-                    "not-started": "未着手",
-                    "in-progress": "進行中",
-                    passed: "合格",
-                    retained: "定着",
-                  }[dot(item.id)]
-                }
-              </span>
-            </a>
+      <Roadmap />
+    </div>
+  );
+}
+function Roadmap() {
+  const { dot } = useOverview();
+  const grid = useRef<HTMLDivElement>(null);
+  const [active, activate] = useState("");
+  const [paths, setPaths] = useState<{ from: string; to: string; d: string }[]>(
+    [],
+  );
+  useEffect(() => {
+    const root = grid.current!;
+    const cards = Array.from(root.querySelectorAll("a"));
+    function draw() {
+      const bounds = root.getBoundingClientRect();
+      const boxes = new Map(
+        cards.map((card) => [
+          card.dataset.moduleId!,
+          card.getBoundingClientRect(),
+        ]),
+      );
+      const vertical = matchMedia("(max-width: 1010px)").matches;
+      setPaths(
+        course.flatMap((item) =>
+          item.prerequisites.map((from) => {
+            const a = boxes.get(from)!,
+              b = boxes.get(item.id)!;
+            const x = (vertical ? a.left + a.width / 2 : a.right) - bounds.left;
+            const y = (vertical ? a.bottom : a.top + a.height / 2) - bounds.top;
+            const endX =
+              (vertical ? b.left + b.width / 2 : b.left) - bounds.left;
+            const endY = (vertical ? b.top : b.top + b.height / 2) - bounds.top;
+            const midX = (x + endX) / 2,
+              midY = (y + endY) / 2;
+            const curve = vertical
+              ? [x, midY, endX, midY]
+              : [midX, y, midX, endY];
+            return {
+              from,
+              to: item.id,
+              d:
+                "M " +
+                x +
+                " " +
+                y +
+                " C " +
+                curve.join(" ") +
+                " " +
+                endX +
+                " " +
+                endY,
+            };
+          }),
+        ),
+      );
+    }
+    const observer = new ResizeObserver(draw);
+    cards.forEach((card) => observer.observe(card));
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+  const selected = course.find((m) => m.id === active);
+  function relation(from: string, to: string) {
+    return active === to ? "parent" : active === from ? "child" : undefined;
+  }
+  return (
+    <div data-testid="dag-roadmap" className="roadmap">
+      <h2>学習ロードマップ</h2>
+      <div className="map-grid" ref={grid}>
+        <svg className="edges" aria-hidden="true" width="100%" height="100%">
+          {paths.map(({ from, to, d }) => (
+            <path
+              key={from + to}
+              data-testid="dag-edge"
+              data-from={from}
+              data-to={to}
+              d={d}
+              data-relation={relation(from, to)}
+            />
           ))}
-        </div>
+        </svg>
+        {course.map((item) => (
+          <a
+            key={item.id}
+            href={pathFor("learn/" + item.slug)}
+            data-node-id={item.number === 3 ? item.id : undefined}
+            data-module-id={item.id}
+            data-state-dot={dot(item.id)}
+            data-relation={
+              selected?.prerequisites.some((p) => p === item.id)
+                ? "parent"
+                : item.prerequisites.some((p) => p === active)
+                  ? "child"
+                  : undefined
+            }
+            onMouseEnter={() => activate(item.id)}
+            onMouseLeave={() => activate("")}
+            onFocus={() => activate(item.id)}
+            onBlur={() => activate("")}
+          >
+            <i aria-hidden="true" />
+            <span>
+              <b>M{item.number}</b> {item.title}
+              <small>
+                {item.prerequisites.length
+                  ? "前提 " +
+                    item.prerequisites.map((p) => p.slice(0, 2)).join("・")
+                  : "用語の起点"}
+              </small>
+            </span>
+            <span className="sr-only">
+              {
+                {
+                  "not-started": "未着手",
+                  "in-progress": "進行中",
+                  passed: "合格",
+                  retained: "定着",
+                }[dot(item.id)]
+              }
+            </span>
+          </a>
+        ))}
       </div>
     </div>
   );
@@ -617,7 +1084,7 @@ export function Prerequisites({ slug }: { slug: string }) {
         .filter((m) => current.prerequisites.includes(m.id))
         .map((m) => (
           <a href={pathFor("learn/" + m.slug)} key={m.id}>
-            M{m.number}　{m.title}（
+            M{m.number} {m.title}（
             {["passed", "retained"].includes(dot(m.id))
               ? "合格済み"
               : "未合格でも受講可"}

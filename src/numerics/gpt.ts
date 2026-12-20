@@ -42,12 +42,21 @@ function width(c: Dimensions) {
   );
   return f;
 }
-export function countParams(c: GptConfig): ParamBreakdown {
+export function blockParams(c: GptConfig) {
   const d = c.dModel,
     f = width(c);
+  return {
+    attention: 4 * d * d + (c.bias ? 4 * d : 0),
+    mlp: 2 * f * d + (c.bias ? f + d : 0),
+    norm: 4 * d,
+  };
+}
+export function countParams(c: GptConfig): ParamBreakdown {
+  const d = c.dModel;
+  const { attention, mlp, norm } = blockParams(c);
   const wte = c.vocabSize * d,
     wpe = c.contextLength * d;
-  const blockEach = 4 * d + 4 * d * d + 2 * f * d + (c.bias ? 5 * d + f : 0);
+  const blockEach = norm + attention + mlp;
   const blocks = c.numLayers * blockEach,
     lnF = 2 * d,
     lmHead = c.tieWeights ? 0 : wte;

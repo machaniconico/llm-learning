@@ -21,6 +21,16 @@
       "pointer": "§3.4　正規化"
     },
     {
+      "slug": "m3-attention",
+      "ref": "Vaswani et al. (2017), Attention Is All You Need",
+      "pointer": "§3.2.1, Eq. 1"
+    },
+    {
+      "slug": "m3-attention",
+      "ref": "Su et al. (2021), RoFormer",
+      "pointer": "§3.2 相対位置を回転で表す設計"
+    },
+    {
       "slug": "m4-transformer-gpt",
       "ref": "Vaswani et al. (2017), Attention Is All You Need",
       "pointer": "§3.3・§3.4　中間層と埋め込み"

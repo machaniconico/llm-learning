@@ -1,4 +1,7 @@
 :root {
+  --color-diagram-stage: #ffffff;
+  --color-diagram-track: #e6e6df;
+  --color-border-strong: #bfc2ba;
   --color-base: #fbfbf9;
   --color-recessed: #f3f3ee;
   --color-border: #e2e2dc;
@@ -17,6 +20,9 @@
 }
 [data-theme="dark"] {
   color-scheme: dark;
+  --color-diagram-stage: #10151d;
+  --color-diagram-track: #222a38;
+  --color-border-strong: #434e62;
   --color-base: #0e1116;
   --color-recessed: #151a22;
   --color-border: #262d3a;
@@ -24,8 +30,8 @@
   --color-ink-muted: #949eae;
   --color-accent: #60a5fa;
   --color-warning: #fb923c;
-  --color-key: #facc15;
-  --color-value: #5eead4;
+  --color-key: #f59e0b;
+  --color-value: #2dd4bf;
 }
 @media (prefers-reduced-motion: reduce) {
   * {

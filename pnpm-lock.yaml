@@ -17,6 +17,9 @@ importers:
       '@codemirror/lang-python':
         specifier: ^6.2.1
         version: 6.2.1
+      '@codemirror/language':
+        specifier: 6.13.1
+        version: 6.13.1
       '@fontsource/geist':
         specifier: ^5.3.1
         version: 5.3.1
@@ -29,6 +32,9 @@ importers:
       '@fontsource/space-grotesk':
         specifier: ^5.3.1
         version: 5.3.1
+      '@lezer/highlight':
+        specifier: 1.2.5
+        version: 1.2.5
       '@nanostores/react':
         specifier: ^2.0.1
         version: 2.0.1(nanostores@1.5.5)(react@19.3.1)

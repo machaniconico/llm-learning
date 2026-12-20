@@ -46,6 +46,9 @@ tier: "A"
 ---
 
 import { Derive, Debug, Assess } from "../../components/Ladder";
+import GptFlow from "../../components/diagrams/m4/GptFlow";
+import ResidualPaths from "../../components/diagrams/m4/ResidualPaths";
+import ParameterShare from "../../components/diagrams/m4/ParameterShare";
 import MathExplain from "../../components/MathExplain";
 import LessonDiagram from "../../components/LessonDiagram";
 import CourseLab from "../../labs/CourseLab";
@@ -75,6 +78,8 @@ import { pathFor } from "../../paths";
     下の段の情報に各段が修正分を載せます。受け渡す表の幅は変えません。
   </figcaption>
 </figure>
+
+<GptFlow />
 
 </section>
 
@@ -151,6 +156,8 @@ $$
 | 中間層         | d → 4d → d      | 行列だけで 8d² 個 |
 | 注意の重み行列 | d × d が4枚     | 4d² 個            |
 
+<ParameterShare client:load />
+
 <Derive client:only="react" slug="m4-transformer-gpt" />
 </section>
 
@@ -200,15 +207,7 @@ logits = x @ params['wte'].T
 
 層正規化（Layer normalization）は各位置の特徴から平均を引き、分散に小さな正数を足したものの平方根で割って倍率と移動量を適用します。処理の前か後かで信号の経路が変わります。結果を見る前に予想を記録しましょう。
 
-<LessonDiagram
-  client:load
-  id="m4-surprise"
-  kind="surprise"
-  variable="p"
-  settings={[0.1, 0.3, 0.5, 0.9]}
-  inputs={{}}
-  caption="正解の確率が左から0.1、0.3、0.5、0.9と増えるほど損失は下がります。"
-/>
+<ResidualPaths client:load />
 
 <Debug client:load slug="m4-transformer-gpt" />
 

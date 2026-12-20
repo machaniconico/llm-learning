@@ -25,6 +25,12 @@ export function estimate(
     throw new RangeError("計算範囲を超えました。");
   return result;
 }
+export function fittedLoss(
+  { intercept, exponent }: ReturnType<typeof fitPowerLaw>,
+  params: number,
+) {
+  return Math.exp(intercept) * params ** exponent;
+}
 export function fitRuns(points: { params: number; heldOutLoss: number }[]) {
   const xs = points.map((p) => p.params);
   const { exponent, intercept } = fitPowerLaw(
@@ -36,7 +42,7 @@ export function fitRuns(points: { params: number; heldOutLoss: number }[]) {
     intercept,
     ends: [Math.min(...xs), Math.max(...xs)].map((x) => ({
       x,
-      y: Math.exp(intercept) * x ** exponent,
+      y: fittedLoss({ intercept, exponent }, x),
     })),
   };
 }

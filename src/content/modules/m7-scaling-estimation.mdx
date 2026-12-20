@@ -47,6 +47,8 @@ tier: "A"
 
 import { Derive, Debug, Assess } from "../../components/Ladder";
 import MathExplain from "../../components/MathExplain";
+import BudgetFlow from "../../components/diagrams/m7/BudgetFlow";
+import ParallelBudget from "../../components/diagrams/m7/ParallelBudget";
 import LessonDiagram from "../../components/LessonDiagram";
 import CourseLab from "../../labs/CourseLab";
 import {
@@ -76,6 +78,8 @@ import Fermi from "../../components/Fermi";
     使える時間と必要な計算を同じ単位にそろえて比べます。
   </figcaption>
 </figure>
+
+<BudgetFlow />
 
 </section>
 
@@ -136,15 +140,7 @@ $$
 
 </div>
 
-<LessonDiagram
-  client:load
-  id="m7-flops"
-  kind="flops"
-  variable="n"
-  settings={[1, 2, 3, 4]}
-  inputs={{ d: 4 }}
-  caption="トークン数4のまま重みを1〜4個に増やしたときの演算数です。"
-/>
+<ParallelBudget client:load />
 
 | 対象 | 形・個数   | 費用の目安      |
 | ---- | ---------- | --------------- |
@@ -159,6 +155,8 @@ $$
 ## 03　手を動かして確かめる
 
 横軸と縦軸の自然対数を取って直線を当てます。両方の平均を引き、ずれの積の和を横軸のずれの二乗和で割った傾きが、元の尺度でのべき指数です。測った範囲を超える予測には慎重になりましょう。
+
+実測点に近似線を重ねたら、線形軸と対数軸を切り替え、傾きの読み方を比べてください。
 
 <CourseLab client:only="react" slug="m7-scaling-estimation" />
 </section>

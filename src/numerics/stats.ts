@@ -67,8 +67,8 @@ export function unpairedTest(a: readonly number[], b: readonly number[]) {
   const z = se ? (x / a.length - y / b.length) / se : 0;
   return { z, pValue: 2 * upperTail(Math.abs(z)) };
 }
-export function pairedTest(a: readonly number[], b: readonly number[]) {
-  successes(a);
+export function pairedCounts(a: readonly number[], b: readonly number[]) {
+  const correctA = successes(a);
   successes(b);
   if (a.length !== b.length) throw new RangeError("設問数が異なります");
   let n01 = 0,
@@ -77,6 +77,10 @@ export function pairedTest(a: readonly number[], b: readonly number[]) {
     if (x < b[i]!) n01++;
     if (x > b[i]!) n10++;
   });
+  return { n11: correctA - n10, n10, n01, n00: a.length - correctA - n01 };
+}
+export function pairedTest(a: readonly number[], b: readonly number[]) {
+  const { n01, n10 } = pairedCounts(a, b);
   if (n01 + n10 === 0) throw new RangeError("不一致の設問がありません");
   const statistic = (n01 - n10) ** 2 / (n01 + n10);
   return { statistic, pValue: 2 * upperTail(Math.sqrt(statistic)), n01, n10 };
@@ -131,22 +135,38 @@ export function bootstrapCi(
 ) {
   return interval(data, resamples, confidence, randomSource(seed));
 }
-export function bootstrapCoverage(c: {
+type CoverageConfig = {
   trueP: number;
   n: number;
   simulations: number;
   resamples: number;
   confidence: number;
   seed: number;
-}) {
+};
+type BootstrapInterval = ReturnType<typeof interval> & { covered: boolean };
+function simulateCoverage(
+  c: CoverageConfig,
+  record?: (row: BootstrapInterval) => void,
+) {
   positive(c.n, c.simulations);
   standardError(c.trueP, c.n);
   const draw = randomSource(c.seed);
   let hits = 0;
   for (let i = 0; i < c.simulations; i++) {
     const values = Array.from({ length: c.n }, () => Number(draw() < c.trueP));
-    const { lower, upper } = interval(values, c.resamples, c.confidence, draw);
-    if (lower <= c.trueP && c.trueP <= upper) hits++;
+    const ci = interval(values, c.resamples, c.confidence, draw);
+    const covered = ci.lower <= c.trueP && c.trueP <= ci.upper;
+    if (covered) hits++;
+    record?.({ ...ci, covered });
   }
   return hits / c.simulations;
+}
+
+export function bootstrapCoverage(c: CoverageConfig) {
+  return simulateCoverage(c);
+}
+export function bootstrapTrace(c: CoverageConfig) {
+  const intervals: BootstrapInterval[] = [];
+  const coverage = simulateCoverage(c, (row) => intervals.push(row));
+  return { intervals, coverage };
 }

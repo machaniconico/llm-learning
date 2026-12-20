@@ -27,24 +27,48 @@ export function scaledDotProductAttention(
   q: Matrix,
   k: Matrix,
   v: Matrix,
-  { mask, causal }: AttentionOptions = {},
+  options: AttentionOptions = {},
+) {
+  const { weights, output } = computeAttention(q, k, v, options, false);
+  return { weights, output };
+}
+
+export function attentionTrace(
+  q: Matrix,
+  k: Matrix,
+  v: Matrix,
+  options: AttentionOptions = {},
+) {
+  return computeAttention(q, k, v, options, true);
+}
+
+function computeAttention(
+  q: Matrix,
+  k: Matrix,
+  v: Matrix,
+  { mask, causal }: AttentionOptions,
+  trace: boolean,
 ) {
   if (
     (causal && q.rows !== k.rows) ||
     (mask && (mask.length !== q.rows || mask.some((r) => r.length !== k.rows)))
   )
     throw new RangeError("マスクの形状を確認してください");
-  const scores = matmul(q, transpose(k));
-  scores.data.forEach((x, index) => {
+  const raw = matmul(q, transpose(k));
+  // Reuse the score buffer unless the caller needs intermediate matrices.
+  const scaled = trace ? zeros(raw.rows, raw.cols) : raw;
+  const masked = trace ? zeros(raw.rows, raw.cols) : raw;
+  const divisor = Math.sqrt(q.cols);
+  raw.data.forEach((x, index) => {
     const i = Math.floor(index / k.rows),
       j = index % k.rows;
-    scores.data[index] =
-      (causal && j > i) || (mask && !mask[i]![j])
-        ? -Infinity
-        : x / Math.sqrt(q.cols);
+    scaled.data[index] = x / divisor;
+    if ((causal && j > i) || (mask && !mask[i]![j]))
+      masked.data[index] = -Infinity;
+    else if (trace) masked.data[index] = scaled.data[index]!;
   });
-  const weights = softmaxRows(scores);
-  return { weights, output: matmul(weights, v) };
+  const weights = softmaxRows(masked);
+  return { raw, scaled, masked, weights, output: matmul(weights, v) };
 }
 export function groupedQueryAttention(
   x: Matrix,

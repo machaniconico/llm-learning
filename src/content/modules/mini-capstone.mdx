@@ -2,6 +2,10 @@ import MathExplain from "../../components/MathExplain";
 import { pathFor } from "../../paths";
 import CapstoneForm from "../../components/CapstoneForm";
 
+import FactorBoundary from "../../components/diagrams/capstone/FactorBoundary";
+
+<section id="capstone-example">
+
 予測と実測がずれた理由を、別の人が追試できる形で説明します。M5 の学習記録から等間隔に損失を抜き出し、M7 で自分が立てた見積もりを実測した作業時間などと比べましょう。
 
 <figure data-figure-id="mini-capstone-vignette" class="vignette">
@@ -32,4 +36,10 @@ $$
 
 </div>
 
-<CapstoneForm client:only="react" />
+<FactorBoundary />
+
+</section>
+
+<section id="capstone-record">
+  <CapstoneForm client:only="react" />
+</section>

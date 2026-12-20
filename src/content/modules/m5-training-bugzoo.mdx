@@ -62,6 +62,9 @@ tier: "A"
 import { Derive, Debug, Assess } from "../../components/Ladder";
 import MathExplain from "../../components/MathExplain";
 import LessonDiagram from "../../components/LessonDiagram";
+import GradientClip from "../../components/diagrams/m5/GradientClip";
+import AdamWUpdate from "../../components/diagrams/m5/AdamWUpdate";
+import TrainingComparison from "../../components/diagrams/m5/TrainingComparison";
 import CourseLab from "../../labs/CourseLab";
 import {
   id,
@@ -132,6 +135,8 @@ $$
 
 </div>
 
+<GradientClip client:load />
+
 <div data-testid="math-block" data-math-id="warmup">
 
 $$
@@ -182,6 +187,8 @@ $$
 
 AdamW の平均と二乗平均を偏り補正し、重みの縮小を勾配と別に適用します。
 
+<AdamWUpdate client:load />
+
 ```python
 m = beta1 * m + (1 - beta1) * grad
 m_hat = m / (1 - beta1 ** t)
@@ -216,15 +223,7 @@ m_hat = m / (1 - beta1 ** t)
 
 平均は0から始めるので、最初の寄与は本来の一部だけです。t 回目に残る初期値の割合を1から引いた数で割り、偏りを補正します。二乗平均も同様です。重みの縮小分を平均に混ぜると AdamW の更新になりません。
 
-<LessonDiagram
-  client:load
-  id="m5-clip"
-  kind="clip"
-  variable="max"
-  settings={[1, 2, 3, 4, 5, 6]}
-  inputs={{ g: [3, 4] }}
-  caption="同じ矢印の上限を左から1〜6に変えた最初の成分。元の長さ5を超えても拡大しません。"
-/>
+<TrainingComparison client:load />
 
 <Debug client:load slug="m5-training-bugzoo" />
 

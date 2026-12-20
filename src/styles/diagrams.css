@@ -1,0 +1,219 @@
+.diagram-frame {
+  margin: 28px auto;
+  max-width: 570px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-panel);
+  background: var(--color-diagram-stage);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.diagram-heading,
+.diagram-legend,
+.diagram-legend span,
+.diagram-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.diagram-heading,
+.diagram-controls,
+.diagram-frame figcaption {
+  padding: 12px 16px;
+}
+.diagram-heading {
+  border-bottom: 1px solid var(--color-border);
+  font-size: 16px;
+}
+.diagram-heading span,
+.diagram-result b,
+.diagram-inputs output,
+.diagram-range-value {
+  font:
+    14px "JetBrains Mono",
+    monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-accent);
+}
+.diagram-stage {
+  padding: 16px 8px;
+}
+.diagram-stage > svg {
+  width: 100%;
+  max-width: 420px;
+  margin: auto;
+  fill: var(--color-ink);
+  font-size: 15px;
+}
+.diagram-frame svg text,
+.series svg text {
+  font-family: "JetBrains Mono", "IBM Plex Sans JP", monospace;
+  font-variant-numeric: tabular-nums;
+}
+.diagram-controls {
+  background: var(--color-recessed);
+  border-block: 1px solid var(--color-border);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.diagram-legend {
+  font-size: 13px;
+}
+.diagram-legend span {
+  gap: 6px;
+}
+.diagram-controls button {
+  min-height: 44px;
+  min-width: 60px;
+  padding: 6px 10px;
+}
+.diagram-controls button[aria-disabled="true"] {
+  cursor: default;
+  color: var(--color-ink-muted);
+  background: transparent;
+  border-color: var(--color-border-strong);
+}
+.diagram-controls button[aria-disabled="false"]:active {
+  background: var(--color-accent);
+  color: var(--color-base);
+}
+.diagram-stepper {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+.diagram-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: 8px 24px;
+}
+.diagram-inputs label {
+  margin: 0;
+}
+.diagram-inputs output,
+.diagram-range-value {
+  float: right;
+}
+.diagram-inputs input[type="range"] {
+  padding: 0;
+  height: 44px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--color-accent);
+}
+.diagram-result {
+  justify-content: space-between;
+}
+.diagram-result b {
+  font-size: 17px;
+  color: var(--color-value);
+}
+.diagram-frame figcaption {
+  margin: 0;
+}
+.diagram-data {
+  margin: 8px 0 0;
+}
+.diagram-data summary {
+  padding-block: 10px;
+  min-height: 44px;
+}
+.diagram-data table {
+  margin: 0;
+  table-layout: fixed;
+  font-size: 14px;
+  color: var(--color-ink);
+}
+.diagram-data :is(td, th) {
+  padding: 6px 2px;
+  text-align: right;
+}
+.diagram-data th:first-child {
+  width: 35%;
+  text-align: left;
+}
+.diagram-linked {
+  box-shadow: -3px 0 var(--color-accent);
+  background: var(--color-recessed);
+}
+.diagram-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+.diagram-tokens li {
+  white-space: pre-wrap;
+  border: 1px solid var(--color-border-strong);
+  padding: 4px 8px;
+}
+.diagram-tokens [data-highlight="true"] {
+  color: var(--color-value);
+  border: 2px dashed currentColor;
+}
+@media (max-width: 480px) {
+  .diagram-heading,
+  .diagram-controls,
+  .diagram-frame figcaption {
+    padding: 10px;
+  }
+  .diagram-stage {
+    padding: 10px 2px;
+  }
+  .diagram-stepper strong {
+    font-size: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .diagram-frame * {
+    transition-duration: 0ms;
+    animation: none;
+  }
+}
+.diagram-controls select {
+  min-height: 44px;
+  margin: 0 0 8px 4px;
+  max-width: 100%;
+  font: inherit;
+  color: var(--color-ink);
+  background: var(--color-base);
+  border: 1px solid var(--color-ink-muted);
+  border-radius: var(--radius-control);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.diagram-controls select:hover {
+  border-color: var(--color-accent);
+}
+.diagram-matrix {
+  margin: 12px auto;
+  fill: var(--color-ink);
+}
+.diagram-stage .diagram-result,
+.diagram-stage .diagram-tokens {
+  padding-inline: 10px;
+}
+.diagram-frame .diagram-paired {
+  table-layout: fixed;
+  width: 100%;
+  border-spacing: 6px;
+  border-collapse: separate;
+  margin: 0 0 12px;
+}
+.diagram-paired :is(td, th) {
+  padding: 8px 2px;
+  text-align: center;
+}
+.diagram-paired td {
+  border: 2px solid var(--color-accent);
+}
+.diagram-paired td[data-mismatch] {
+  border: 2px dashed var(--color-key);
+  background: var(--color-recessed);
+  font-weight: 700;
+}

@@ -5,7 +5,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OPENBLAS_CORETYPE: Haswell
-      NPY_DISABLE_CPU_FEATURES: "AVX512F,AVX512CD,AVX512_SKX,AVX512_CLX,AVX512_CNL,AVX512_ICL,AVX512_SPR"
+      NPY_DISABLE_CPU_FEATURES: "X86_V4,AVX512F,AVX512CD,AVX512_SKX,AVX512_CLX,AVX512_CNL,AVX512_ICL,AVX512_SPR"
+      GLIBC_TUNABLES: "glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX512BW,-AVX512DQ"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

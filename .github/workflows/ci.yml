@@ -3,6 +3,8 @@ on: [push, pull_request, workflow_call]
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      OPENBLAS_CORETYPE: Haswell
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

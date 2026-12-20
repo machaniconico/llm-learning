@@ -52,6 +52,9 @@ import CompressionCost from "../../components/diagrams/m2/CompressionCost";
 import MathExplain from "../../components/MathExplain";
 import CourseLab from "../../labs/CourseLab";
 import { id, starterCode, hiddenTests } from "../exercises/m2-bpe.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
+import TradeoffMap from "../../components/diagrams/primitives/TradeoffMap";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 
@@ -180,6 +183,8 @@ pairs = list(zip(ids, ids[1:]))
   </ol>
 </details>
 
+<ShapePipeline client:load module={2} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -192,6 +197,8 @@ pairs = list(zip(ids, ids[1:]))
 <BpeMerge client:load />
 
 <Debug client:load slug="m2-bpe" />
+
+<BeforeAfterCard client:load module={2} />
 
 ### 原典を読む
 
@@ -206,6 +213,8 @@ pairs = list(zip(ids, ids[1:]))
 ## 06　見積もりと設計の説明
 
 単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<TradeoffMap client:load module={2} />
 
 <Assess client:only="react" slug="m2-bpe" />
 

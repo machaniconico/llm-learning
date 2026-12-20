@@ -1,3 +1,4 @@
+import { course } from "../domain/curriculum/course";
 import type { Prompt } from "./Defence";
 import type baseQuiz from "../content/quizzes/m3-attention.json";
 interface LessonKey {
@@ -36,4 +37,6 @@ const quizzes = import.meta.glob<typeof baseQuiz>(
 );
 export const quizFor = (slug: string) =>
   quizzes["../content/quizzes/" + slug + ".json"]!;
-export const reviewItems = Object.values(quizzes).flatMap((q) => q.items);
+export const reviewItems = course.flatMap((m) =>
+  quizFor(m.slug).items.map((item) => ({ ...item, moduleId: m.id })),
+);

@@ -1,3 +1,6 @@
+import DiagnosticProfile, {
+  confidenceCounts,
+} from "./diagrams/overview/DiagnosticProfile";
 import { useState } from "react";
 import { questions } from "../content/quizzes/diagnostic-30q.json";
 import {
@@ -30,7 +33,9 @@ export function Confidence({
   );
 }
 export default function Diagnostic() {
-  const [route, set] = useState<DiagnosticRoute>(),
+  const [route, set] = useState<
+      DiagnosticRoute & { counts: ReturnType<typeof confidenceCounts> }
+    >(),
     [error, warn] = useState(false),
     [unratedCount, countUnrated] = useState(0);
   const target = course.find((m) => m.id === route?.startModuleId);
@@ -75,7 +80,15 @@ export default function Diagnostic() {
           });
           warn(false);
           countUnrated(unrated.length);
-          set(result);
+          set({
+            ...result,
+            counts: confidenceCounts(
+              answers.map((a) =>
+                unrated.includes(a.itemId) ? { correct: a.correct } : a,
+              ),
+              questions.length,
+            ),
+          });
         } catch {
           warn(true);
         }
@@ -127,6 +140,7 @@ export default function Diagnostic() {
           >
             {target?.title ?? "最終課題"}へ進む
           </a>
+          <DiagnosticProfile route={route} counts={route.counts} />
           <ol>
             {route.perModule.map((r, i) => (
               <li

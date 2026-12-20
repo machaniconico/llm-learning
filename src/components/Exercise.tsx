@@ -245,7 +245,7 @@ export default function Exercise({
           )}
         </div>
       ))}
-      <h4>NumPy 実装演習</h4>
+      <h3>NumPy 実装演習</h3>
       <div data-testid="python-editor" ref={host} />
       <div className="row">
         <button

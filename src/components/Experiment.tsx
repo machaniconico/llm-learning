@@ -154,7 +154,7 @@ export function Experiment({
         }
       }}
     >
-      <h4>{follow ? "確定用最小実験" : "条件を変える実験"}</h4>
+      {follow ? <h4>確定用最小実験</h4> : <h3>条件を変える実験</h3>}
       <ol className="prediction-steps" aria-label="実験の手順">
         {["結果を予測", "実験を実行して検証", "予測との差分を確認"].map(
           (title, i) => (

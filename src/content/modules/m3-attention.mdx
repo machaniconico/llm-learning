@@ -32,6 +32,10 @@ import HeadSharing from "../../components/diagrams/m3/HeadSharing";
 import MathExplain from "../../components/MathExplain";
 import Lab from "../../labs/attention/AttentionRoPELab";
 import { id, starterCode, hiddenTests } from "../exercises/m3-attention.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import SpotTheBug from "../../components/diagrams/primitives/SpotTheBug";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
+import TradeoffMap from "../../components/diagrams/primitives/TradeoffMap";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 import {
@@ -371,6 +375,8 @@ output = weights @ v
 - **既存の関数を使う**　パイトーチ（PyTorch）は、モデルの学習や計算に使えるパイソンの道具です。どの設定で未来の情報を隠すか確認します。
 - **一度に使うメモリを減らす**　フラッシュアテンション（FlashAttention）は、スコア行列を小さな区画に分け、全体を保存せずに注意機構を計算する方法です。途中までの計算をどう使い直すかに注目しましょう。
 
+<ShapePipeline client:load module={3} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -381,6 +387,10 @@ output = weights @ v
 2つの症状が、それぞれどの段階で起きるか考えてください。回答を選ぶ前に、図 2 の鍵の位置と図 4 の棒の長さを思い出してみましょう。
 
 <Debug client:load />
+
+<BeforeAfterCard client:load module={3} />
+
+<SpotTheBug client:load module={3} />
 
 <MaskCheck />
 
@@ -431,6 +441,8 @@ $$
 </div>
 
 次は同じ手順で長い文に挑戦しましょう。バイトから GiB に直すときは、1024 で 3 回割ります。
+
+<TradeoffMap client:load module={3} />
 
 <Assess client:only="react" />
 </section>

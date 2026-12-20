@@ -56,6 +56,10 @@ import {
   starterCode,
   hiddenTests,
 } from "../exercises/m6-sampling-kvcache.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import SpotTheBug from "../../components/diagrams/primitives/SpotTheBug";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
+import TradeoffMap from "../../components/diagrams/primitives/TradeoffMap";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 
@@ -183,6 +187,8 @@ k_all = np.concatenate([past_k, k_now], axis=-2)
   </ol>
 </details>
 
+<ShapePipeline client:load module={6} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -195,6 +201,10 @@ k_all = np.concatenate([past_k, k_now], axis=-2)
 <CacheGrid client:load />
 
 <Debug client:load slug="m6-sampling-kvcache" />
+
+<BeforeAfterCard client:load module={6} />
+
+<SpotTheBug client:load module={6} />
 
 ### 原典を読む
 
@@ -209,6 +219,8 @@ k_all = np.concatenate([past_k, k_now], axis=-2)
 ## 06　見積もりと設計の説明
 
 単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<TradeoffMap client:load module={6} />
 
 <Assess client:only="react" slug="m6-sampling-kvcache" />
 

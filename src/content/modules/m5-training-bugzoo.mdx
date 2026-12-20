@@ -71,6 +71,9 @@ import {
   starterCode,
   hiddenTests,
 } from "../exercises/m5-training-bugzoo.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
+import DiagnosticTree from "../../components/diagrams/m5/DiagnosticTree";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 
@@ -214,6 +217,8 @@ m_hat = m / (1 - beta1 ** t)
   </ol>
 </details>
 
+<ShapePipeline client:load module={5} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -226,6 +231,10 @@ m_hat = m / (1 - beta1 ** t)
 <TrainingComparison client:load />
 
 <Debug client:load slug="m5-training-bugzoo" />
+
+<DiagnosticTree client:load />
+
+<BeforeAfterCard client:load module={5} />
 
 ### 原典を読む
 

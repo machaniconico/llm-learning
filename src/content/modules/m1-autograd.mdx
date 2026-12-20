@@ -57,6 +57,9 @@ import AutogradTrace from "../../components/diagrams/m1/AutogradTrace";
 import TangentFiniteDiff from "../../components/diagrams/m1/TangentFiniteDiff";
 import CourseLab from "../../labs/CourseLab";
 import { id, starterCode, hiddenTests } from "../exercises/m1-autograd.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import SpotTheBug from "../../components/diagrams/primitives/SpotTheBug";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 
@@ -197,6 +200,8 @@ right.grad += out.grad * left.data
   </ol>
 </details>
 
+<ShapePipeline client:load module={1} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -217,6 +222,10 @@ right.grad += out.grad * left.data
 />
 
 <Debug client:load slug="m1-autograd" />
+
+<BeforeAfterCard client:load module={1} />
+
+<SpotTheBug client:load module={1} />
 
 ### 原典を読む
 

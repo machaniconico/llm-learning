@@ -57,6 +57,9 @@ import {
   starterCode,
   hiddenTests,
 } from "../exercises/m4-transformer-gpt.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import SpotTheBug from "../../components/diagrams/primitives/SpotTheBug";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 
@@ -198,6 +201,8 @@ logits = x @ params['wte'].T
   </ol>
 </details>
 
+<ShapePipeline client:load module={4} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -210,6 +215,10 @@ logits = x @ params['wte'].T
 <ResidualPaths client:load />
 
 <Debug client:load slug="m4-transformer-gpt" />
+
+<BeforeAfterCard client:load module={4} />
+
+<SpotTheBug client:load module={4} />
 
 ### 原典を読む
 

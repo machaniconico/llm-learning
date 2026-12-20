@@ -2,27 +2,30 @@ import { useEffect, useState } from "react";
 
 import { useStore } from "@nanostores/react";
 import { Download } from "lucide-react";
-import { db, $reviewQueue, $overview, empty } from "../stores/session";
+import { db, $reviewQueue, $overview } from "../stores/session";
 import {
   exportAllData,
   importAllData,
   type ImportResult,
 } from "../persistence/backup";
 import { keyToRating, reviewCard, type SrsCard } from "../domain/srs/scheduler";
-import { evaluateLadder, DAY_MS } from "../domain/progress/mastery-fsm";
+import MasteryHeatmap, {
+  masteryMatrix,
+} from "./diagrams/overview/MasteryHeatmap";
+import { DiagramLink } from "./diagrams/overview/DiagramGallery";
+import { diagramCatalog } from "../content/diagrams/catalog";
 import { reviewItems as items } from "./course-content";
 import { course } from "../domain/curriculum/course";
-import { lesson, pathFor } from "../paths";
+import { lesson } from "../paths";
 export function Progress() {
   const [result, set] = useState<ImportResult>(),
     { rows } = useStore($overview, { ssr: "initial" });
+  const matrix = masteryMatrix(rows);
   return (
     <>
       <h1>学習の進捗</h1>
-      {course.map((m) => {
-        const progress = rows.find((row) => row.moduleId === m.id);
-        const { missing } = evaluateLadder(progress?.ladder ?? empty);
-        const lesson = pathFor("learn/" + m.slug);
+      <MasteryHeatmap matrix={matrix} />
+      {matrix.map(({ m, progress, missing, cells, lesson, due }) => {
         return (
           <details className="module-progress" key={m.id} open={!!progress}>
             <summary>
@@ -31,45 +34,25 @@ export function Progress() {
             <div data-radius="panel" className="panel">
               <strong>達成項目　{6 - missing.length} / 6</strong>
               <ul>
-                {missing.map((k) => (
-                  <li key={k}>
-                    <a
-                      href={
-                        lesson +
-                        "#stage-" +
-                        {
-                          derive: "derive",
-                          implement: "implement",
-                          debug: "break",
-                          estimate: "estimate-defend",
-                          defend: "estimate-defend",
-                          quiz: "estimate-defend",
-                        }[k]
-                      }
-                    >
-                      {
-                        {
-                          derive: "導出",
-                          implement: "実装",
-                          debug: "診断",
-                          estimate: "見積もり",
-                          defend: "設計の説明",
-                          quiz: "理解度チェック",
-                        }[k]
-                      }
-                      に進む
-                    </a>
-                  </li>
-                ))}
+                {cells
+                  .filter((cell) => !cell.done)
+                  .map(({ key, label, href }) => (
+                    <li key={key}>
+                      <a href={href}>
+                        {key === "defend"
+                          ? "設計の説明"
+                          : key === "quiz"
+                            ? "理解度チェック"
+                            : label}
+                        に進む
+                      </a>
+                    </li>
+                  ))}
               </ul>
-              {progress?.enteredAtMs != null && (
+              {progress && due !== null && (
                 <p>
                   {progress.state} · 次の再テストは{" "}
-                  {new Date(
-                    progress.enteredAtMs +
-                      (progress.state === "passed" ? 7 : 30) * DAY_MS,
-                  ).toLocaleDateString("ja-JP")}{" "}
-                  から。
+                  {new Date(due).toLocaleDateString("ja-JP")} から。
                   <a href={lesson + "#stage-estimate-defend"}>
                     理解度チェックへ
                   </a>
@@ -156,6 +139,14 @@ export function Review() {
   }, []);
   const card = cards[0],
     question = items.find((i) => i.id === card?.id);
+  const mod = course.find((m) =>
+    question
+      ? m.id === question.moduleId
+      : card?.id.toLowerCase().startsWith("m" + m.number + "-"),
+  );
+  const related = diagramCatalog
+    .filter((d) => d.slug === mod?.slug)
+    .slice(0, 2);
   return (
     <>
       <h1>復習キュー</h1>
@@ -201,6 +192,16 @@ export function Review() {
               }
               　{question?.explanation}
             </p>
+            {related.length > 0 && (
+              <>
+                <h3>関連図解</h3>
+                <div className="gallery-grid">
+                  {related.map((entry) => (
+                    <DiagramLink key={entry.id} entry={entry} compact />
+                  ))}
+                </div>
+              </>
+            )}
           </details>
           <p>思い出せた度合いを数字キーでも記録できます。</p>
           <div className="row">

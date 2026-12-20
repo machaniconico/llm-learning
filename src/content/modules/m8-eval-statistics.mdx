@@ -78,6 +78,8 @@ import {
   starterCode,
   hiddenTests,
 } from "../exercises/m8-eval-statistics.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 
@@ -210,6 +212,8 @@ differences = np.asarray(a) - np.asarray(b)
   </ol>
 </details>
 
+<ShapePipeline client:load module={8} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -224,6 +228,8 @@ differences = np.asarray(a) - np.asarray(b)
 <PairedTable client:load />
 
 <Debug client:load slug="m8-eval-statistics" />
+
+<BeforeAfterCard client:load module={8} />
 
 ### 原典を読む
 

@@ -56,6 +56,10 @@ import {
   starterCode,
   hiddenTests,
 } from "../exercises/m7-scaling-estimation.json";
+import ShapePipeline from "../../components/diagrams/primitives/ShapePipeline";
+import BeforeAfterCard from "../../components/diagrams/primitives/BeforeAfterCard";
+import SensitivityTornado from "../../components/diagrams/m7/SensitivityTornado";
+import TradeoffMap from "../../components/diagrams/primitives/TradeoffMap";
 import Exercise from "../../components/Exercise";
 import { pathFor } from "../../paths";
 import Fermi from "../../components/Fermi";
@@ -188,6 +192,8 @@ x = x - x.mean()
   </ol>
 </details>
 
+<ShapePipeline client:load module={7} />
+
 <Exercise client:only="react" exercise={{id,starterCode,hiddenTests}} />
 </section>
 
@@ -209,6 +215,8 @@ x = x - x.mean()
 
 <Debug client:load slug="m7-scaling-estimation" />
 
+<BeforeAfterCard client:load module={7} />
+
 ### 原典を読む
 
 <ul data-testid="paper-lineage">
@@ -222,6 +230,10 @@ x = x - x.mean()
 ## 06　見積もりと設計の説明
 
 単位をそろえて計算し、何を含めたかを書きます。目安の約1.5倍以内が合格です。
+
+<SensitivityTornado client:load />
+
+<TradeoffMap client:load module={7} />
 
 <Assess client:only="react" slug="m7-scaling-estimation" />
 <Fermi client:only="react" />

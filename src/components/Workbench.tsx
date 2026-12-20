@@ -1,3 +1,4 @@
+import LlmPipelineMap from "./diagrams/overview/LlmPipelineMap";
 import { useEffect, useState, useRef } from "react";
 import { useStore } from "@nanostores/react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -1015,7 +1016,25 @@ function Roadmap() {
   }
   return (
     <div data-testid="dag-roadmap" className="roadmap">
-      <h2>学習ロードマップ</h2>
+      <div className="wave-launch">
+        <h2>学習ロードマップ</h2>
+        <Dialog.Root>
+          <Dialog.Trigger>全体図</Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Overlay className="overlay" />
+            <Dialog.Content
+              className="dialog wave-dialog"
+              aria-describedby={undefined}
+            >
+              <div className="wave-launch">
+                <Dialog.Title>LLM 全体図</Dialog.Title>
+                <Dialog.Close>閉じる</Dialog.Close>
+              </div>
+              <LlmPipelineMap />
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
       <div className="map-grid" ref={grid}>
         <svg className="edges" aria-hidden="true" width="100%" height="100%">
           {paths.map(({ from, to, d }) => (

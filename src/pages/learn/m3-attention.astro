@@ -1,4 +1,5 @@
 ---
+import ChapterSummary from "../../components/diagrams/ChapterSummary"
 import {pathFor} from '../../paths'
 import Layout from '../../layouts/WorkbenchLayout.astro'
 import {getCollection,render} from 'astro:content'
@@ -11,6 +12,7 @@ const {Content}=await render(entry!)
 <h1>Attention</h1>
 <p>文の中で、今読んでいる語と関係の深い言葉をどう見つけるのでしょう。</p>
 <Content/>
+<ChapterSummary slug={entry!.data.slug}/>
 <a class="primary" href={pathFor('learn/m4-transformer-gpt')}>次の章へ GPT の構造</a>
 </article>
 </Layout>

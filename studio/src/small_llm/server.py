@@ -1,0 +1,410 @@
+import asyncio
+import json
+import logging
+import threading
+from collections.abc import AsyncIterator, Generator, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import TypeAdapter, ValidationError
+from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
+
+from .config import (
+    DATA,
+    RUNS,
+    DPOConfig,
+    GenerateConfig,
+    GRPOConfig,
+    HFGenerateConfig,
+    HFSFTConfig,
+    PreferenceConfig,
+    RunID,
+    Settings,
+    SFTConfig,
+    TrainConfig,
+)
+from .generate import generate, prompt_ids
+from .hf_generate import load_hf_adapter, stream_hf
+from .lora import merge_adapter_run
+from .model import device_name, environment
+from .tokenizer import inspect_text, load_tokenizer
+from .train_dpo import dpo
+from .train_grpo import grpo
+from .train_hf import chat_ids, hf_modules, hf_sft
+from .train_pretrain import checkpoint, load_model, pretrain, read_state, reference_path
+from .train_sft import sft
+
+logger = logging.getLogger(__name__)
+app = FastAPI()
+gpu = threading.Lock()
+jobs: dict[str, dict] = {}
+signals: dict[str, threading.Event] = {}
+CHECKPOINT_SELECTORS = ("latest", "best")
+RUN_ID_ADAPTER = TypeAdapter(RunID)
+HF_FILES = ("studio.json", "adapter_config.json", "adapter_model.safetensors")
+
+
+class Inspection(Settings):
+    text: str
+
+
+class Request(GenerateConfig):
+    run_id: RunID = "pretrain"
+    which: str = "latest"
+    prompt: str = ""
+    chat: bool = False
+
+
+class MergeRequest(Settings):
+    adapter_run: RunID
+    run_id: RunID
+
+
+class HFRequest(HFGenerateConfig):
+    prompt: str
+
+
+def acquire() -> None:
+    if not gpu.acquire(blocking=False):
+        raise HTTPException(409, "GPU busy")
+
+
+def confined(path: Path, root: Path) -> Path:
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(422, f"invalid path under {root}/") from exc
+    if resolved == root.absolute() or not resolved.is_relative_to(root.absolute()):
+        raise HTTPException(422, f"expected path under {root}/")
+    return resolved
+
+
+def check_tree(path: Path, root: Path) -> None:
+    resolved = confined(path, root)
+    for entry in resolved.rglob("*"):
+        if entry.is_symlink():
+            confined(entry, root)
+
+
+def require_hf() -> None:
+    try:
+        hf_modules()
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@contextmanager
+def gpu_slot(*, streaming: bool = False) -> Iterator[None]:
+    """A successful stream transfers ownership to GenerationStream."""
+    acquire()
+    transferred = False
+    try:
+        yield
+        transferred = streaming
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, FileExistsError, KeyError, TypeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        if not transferred:
+            gpu.release()
+
+
+def required(path: Path) -> Path:
+    confined(path, RUNS)
+    if not path.is_file():
+        raise HTTPException(404, f"{path} not found")
+    return path
+
+
+def valid_run_id(run_id: str) -> bool:
+    try:
+        RUN_ID_ADAPTER.validate_python(run_id)
+    except ValidationError:
+        return False
+    return True
+
+
+def listed_artifact(path: Path) -> bool:
+    if not valid_run_id(path.parent.name):
+        return False
+    try:
+        confined(path, RUNS)
+    except HTTPException:
+        return False
+    return True
+
+
+@app.get("/api/env")
+def env() -> dict:
+    return environment()
+
+
+@app.get("/api/runs")
+def runs() -> list[str]:
+    return sorted(
+        path.parent.name
+        for path in RUNS.glob("*/metrics.jsonl")
+        if listed_artifact(path)
+    )
+
+
+@app.get("/api/checkpoints")
+def checkpoints() -> list[dict]:
+    items = []
+    for path in sorted(RUNS.glob("*/*.pt")):
+        if path.stem not in CHECKPOINT_SELECTORS or not listed_artifact(path):
+            continue
+        try:
+            state = read_state(path)
+            items.append(
+                {
+                    "run_id": path.parent.name,
+                    "which": path.stem,
+                    "step": state["step"],
+                    "config": state["model_config"],
+                }
+            )
+            del state
+        except (FileNotFoundError, ValueError):
+            continue
+    return items
+
+
+def complete_lines(path: Path, offset: int = 0) -> Iterator[tuple[int, dict]]:
+    with path.open("rb") as f:
+        f.seek(offset)
+        while (line := f.readline()).endswith(b"\n"):
+            yield f.tell(), json.loads(line)
+
+
+@app.get("/api/runs/{run_id}/metrics")
+def metrics(run_id: RunID) -> list[dict]:
+    return [row for _, row in complete_lines(required(RUNS / run_id / "metrics.jsonl"))]
+
+
+def event(name: str, payload: dict) -> str:
+    return f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+async def follow(path: Path) -> AsyncIterator[str]:
+    offset = 0
+    while True:
+        if path.stat().st_size < offset:
+            offset = 0
+        for position, row in complete_lines(path, offset):
+            offset = position
+            yield event("metric", row)
+        await asyncio.sleep(0.1)
+
+
+@app.get("/api/runs/{run_id}/stream")
+def stream(run_id: RunID) -> StreamingResponse:
+    return StreamingResponse(
+        follow(required(RUNS / run_id / "metrics.jsonl")),
+        media_type="text/event-stream",
+    )
+
+
+@app.get("/api/lora/adapters")
+def lora_adapters() -> list[str]:
+    return sorted(
+        path.parent.name
+        for path in RUNS.glob("*/adapter.pt")
+        if listed_artifact(path) and path.is_file()
+    )
+
+
+@app.get("/api/hf/adapters")
+def hf_adapters() -> dict:
+    try:
+        hf_modules()
+        available = True
+    except RuntimeError:
+        available = False
+    adapters = sorted(
+        path.parent.name
+        for path in RUNS.glob("*/adapter")
+        if listed_artifact(path) and all((path / name).is_file() for name in HF_FILES)
+    )
+    return {"available": available, "adapters": adapters}
+
+
+@app.post("/api/lora/merge")
+def merge(body: MergeRequest) -> dict:
+    with gpu_slot():
+        confined(RUNS / body.run_id, RUNS)
+        path = required(checkpoint(body.adapter_run, "adapter"))
+        cfg = SFTConfig.model_validate(read_state(path)["train_config"])
+        confined(checkpoint(cfg.source, cfg.source_which), RUNS)
+        out = merge_adapter_run(body.adapter_run, body.run_id)
+        return {"run_id": body.run_id, "which": out.stem}
+
+
+def start(cfg: TrainConfig | SFTConfig | DPOConfig | GRPOConfig | HFSFTConfig) -> dict:
+    output = RUNS / cfg.run_id
+    confined(output / "metrics.jsonl", RUNS)
+    confined(output / "adapter", RUNS)
+    for selector in (*CHECKPOINT_SELECTORS, "adapter"):
+        path = checkpoint(cfg.run_id, selector)
+        confined(path, RUNS)
+        confined(path.with_suffix(".tmp"), RUNS)
+    if not isinstance(cfg, TrainConfig):
+        dataset = confined(cfg.dataset, DATA)
+        if (
+            cfg.dataset.suffix != ".jsonl"
+            or dataset.suffix != ".jsonl"
+            or dataset.is_dir()
+        ):
+            raise HTTPException(422, "expected a JSONL file under data/")
+    if isinstance(cfg, (SFTConfig, PreferenceConfig)):
+        confined(checkpoint(cfg.source, cfg.source_which), RUNS)
+    if isinstance(cfg, PreferenceConfig):
+        confined(reference_path(cfg), RUNS)
+    if isinstance(cfg, HFSFTConfig):
+        check_tree(cfg.model, DATA / "hf-models")
+        require_hf()
+        if not cfg.model.is_dir():
+            raise HTTPException(422, "expected a model directory under data/hf-models/")
+    acquire()
+    job_id = uuid4().hex
+    stop = signals[job_id] = threading.Event()
+    job = jobs[job_id] = {"job_id": job_id, "run_id": cfg.run_id, "status": "running"}
+
+    def worker() -> None:
+        try:
+            if isinstance(cfg, SFTConfig):
+                sft(cfg, stop)
+            elif isinstance(cfg, DPOConfig):
+                dpo(cfg, stop)
+            elif isinstance(cfg, GRPOConfig):
+                grpo(cfg, stop)
+            elif isinstance(cfg, HFSFTConfig):
+                hf_sft(cfg, stop)
+            else:
+                pretrain(cfg, stop)
+            job["status"] = "stopped" if stop.is_set() else "completed"
+        except Exception as exc:
+            logger.exception("Training job %s failed", job_id)
+            job.update(status="failed", error=str(exc))
+        finally:
+            signals.pop(job_id, None)
+            gpu.release()
+
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except Exception:
+        signals.pop(job_id, None)
+        jobs.pop(job_id, None)
+        gpu.release()
+        raise
+    return job.copy()
+
+
+@app.post("/api/jobs/pretrain")
+def start_pretrain(cfg: TrainConfig) -> dict:
+    return start(cfg)
+
+
+@app.post("/api/jobs/sft")
+def start_sft(cfg: SFTConfig) -> dict:
+    return start(cfg)
+
+
+@app.post("/api/jobs/dpo")
+def start_dpo(cfg: DPOConfig) -> dict:
+    return start(cfg)
+
+
+@app.post("/api/jobs/grpo")
+def start_grpo(cfg: GRPOConfig) -> dict:
+    return start(cfg)
+
+
+@app.post("/api/jobs/hf-sft")
+def start_hf_sft(cfg: HFSFTConfig) -> dict:
+    return start(cfg)
+
+
+@app.get("/api/jobs/{job_id}")
+def status(job_id: str) -> dict:
+    if job_id not in jobs:
+        raise HTTPException(404, "unknown job")
+    return jobs[job_id].copy()
+
+
+@app.post("/api/jobs/{job_id}/stop")
+def stop_job(job_id: str) -> dict:
+    if signal := signals.get(job_id):
+        signal.set()
+    return status(job_id)
+
+
+@app.post("/api/tokenizer/inspect")
+def inspect(body: Inspection) -> dict:
+    try:
+        return inspect_text(None, body.text)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "train tokenizer first") from exc
+
+
+class GenerationStream(StreamingResponse):
+    """Own the slot for the whole ASGI response, even before the first yield."""
+
+    def __init__(self, parts: Generator[dict, None, None]) -> None:
+        self.parts = parts
+        super().__init__(self.events(), media_type="text/event-stream")
+
+    async def events(self) -> AsyncIterator[str]:
+        while (part := await run_in_threadpool(next, self.parts, None)) is not None:
+            yield event("token", part)
+        yield event("done", {})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                self.parts.close()
+            finally:
+                gpu.release()
+
+
+@app.post("/api/generate/stream")
+def generate_stream(body: Request) -> StreamingResponse:
+    if body.which not in CHECKPOINT_SELECTORS:
+        raise HTTPException(422, "invalid checkpoint selector")
+    with gpu_slot(streaming=True):
+        path = required(checkpoint(body.run_id, body.which))
+        tok = load_tokenizer()
+        model = load_model(path, tok, device_name())
+        ids = prompt_ids(tok, body.prompt, body.chat)
+        if len(ids) > model.config.context_len:
+            raise ValueError("prompt exceeds context_len")
+        return GenerationStream(generate(model, tok, ids, body))
+
+
+@app.post("/api/hf/generate/stream")
+def hf_generate_stream(body: HFRequest) -> StreamingResponse:
+    require_hf()
+    with gpu_slot(streaming=True):
+        path = RUNS / body.run_id / "adapter"
+        check_tree(path, RUNS)
+        metadata = json.loads(required(path / "studio.json").read_text())
+        check_tree(Path(metadata["base"]), DATA / "hf-models")
+        for name in HF_FILES[1:]:
+            required(path / name)
+        tok, model = load_hf_adapter(body, device_name())
+        # Validate before sending SSE headers, even for max_tokens=0.
+        ids = chat_ids(tok, [{"role": "user", "content": body.prompt}], True)
+        if len(ids) > model.config.max_position_embeddings:
+            raise ValueError("prompt exceeds context length")
+        return GenerationStream(stream_hf(model, tok, body.prompt, body))
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True))

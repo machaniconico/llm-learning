@@ -18,3 +18,13 @@ coverage/
 !.env.example
 .DS_Store
 *.log
+
+# Small LLM Studio artifacts
+studio/.venv/
+studio/data/
+studio/runs/
+studio/checkpoints/
+studio/**/__pycache__/
+studio/.pytest_cache/
+studio/.ruff_cache/
+studio/.omc/

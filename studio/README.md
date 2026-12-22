@@ -1,0 +1,135 @@
+# Small LLM Studio
+
+Python 3.12 以上と uv を使い、RTX 5090（32 GB、sm_120）向けの PyTorch cu128 環境をこのディレクトリに作ります。以降のコマンドはすべて `studio/` で実行します。
+
+```bash
+cd studio
+uv sync --extra dev
+uv run llm env
+```
+
+`cuda` が 12.8、`arch` が sm_120、`bf16` と `sdpa` が true なら GPU での順伝播と逆伝播に成功しています。CUDA が見えない場合は CPU で動作します。初回の環境構築と公開データ取得にはネットワークが必要です。
+
+## 英語5分コース
+
+まずは TinyStories の一部で試します。5分は目安で、ダウンロードや初回コンパイルの時間は環境によって変わります。
+
+```bash
+uv run llm data prepare tinystories-en --max-docs 5000
+uv run llm tokenizer train --vocab-size 8192
+uv run llm tokenizer inspect "Once upon a time"
+uv run llm train pretrain --preset nano --max-steps 300
+uv run llm generate "Once upon a time" --max-tokens 80 --top-p 0.9
+uv run llm eval
+```
+
+`eval` は検証データから抽出した4バッチの loss、perplexity、生成速度を表示します。学習中は `runs/pretrain/metrics.jsonl` に更新ごとの loss、学習率、tok/s、GPU 使用バイト数を記録します。評価時には検証 loss と生成例も入ります。
+
+## 日本語コース
+
+**データを切り替える前に**、以前のモデルを後で使う場合は `data/` を丸ごと別の場所に保管してください。`tokenizer train` はトークナイザーと train・val バイナリを置き換えます。生成・再開・SFT には元のトークナイザーが必要です。
+
+```bash
+uv run llm data prepare wiki-ja --max-docs 3000 --max-bytes 50000000
+uv run llm tokenizer train --vocab-size 16384
+uv run llm tokenizer inspect "東京の歴史"
+uv run llm train pretrain --preset micro --run-id ja --max-steps 1000 --grad-accum 2
+uv run llm generate "日本の首都は" --run-id ja --temperature 0.8
+uv run llm eval --run-id ja
+```
+
+日英を交互に読むには `bilingual-mix`、独自データには `uv run llm data prepare custom --source ./texts` を使います。UTF-8 の .txt と、各行が `{"text":"本文"}` の .jsonl に対応します。各 split にコンテキスト長 + 1 以上のトークンが必要です。
+
+## SFT と対話
+
+英語コースの直後は次の手順で動作を確認できます。日本語コースの直後は `--source ja` を指定します。デモは日英4件で、応答品質の評価には追加データが必要です。
+
+```bash
+uv run llm data prepare sft-demo
+uv run llm train sft --source pretrain --run-id sft --max-steps 50
+uv run llm chat --run-id sft
+```
+
+各質問は独立しています。`/exit` で終了します。独自データは `--dataset data/dialogue.jsonl` で指定し、次の形式で1行に1会話を書きます。
+
+```json
+{"messages":[{"role":"system","content":"短く答えてください。"},{"role":"user","content":"富士山の高さは？"},{"role":"assistant","content":"3776メートルです。"}]}
+```
+
+assistant 本文とその直後の EOS を予測対象にします。切り詰め後に教師が残らない行は除きます。有効な会話の先頭約1割を検証用に取り分け、1件だけの場合は学習と検証で共用します。
+
+## LoRA → DPO → GRPO
+
+`pretrain` とそのトークナイザーから始めます。LoRA は差分を `runs/sft-lora/adapter.pt` に保存します。元のモデルを残したまま、新しい Run にマージしてから生成や次の学習に使います。
+
+```bash
+uv run llm data prepare sft-demo
+uv run llm train sft --source pretrain --source-which latest --run-id sft-lora --lora --lora-rank 8 --lora-alpha 16 --lora-dropout 0
+uv run llm lora merge --adapter-run sft-lora --run-id sft-merged
+uv run llm data prepare dpo-demo
+uv run llm train dpo --source sft-merged --run-id dpo --dataset data/dpo-demo.jsonl --beta 0.1
+uv run llm data prepare grpo-demo
+uv run llm train grpo --source dpo --source-which best --run-id grpo --dataset data/grpo-demo.jsonl --group-size 4 --max-new-tokens 32
+uv run llm chat --run-id grpo
+```
+
+DPO は `prompt`・`chosen`・`rejected`、GRPO は `prompt`・`answer` を文字列で持つ JSONL を使います。どちらも参照モデルは初期モデルと同じです。別のモデルを固定するには `--reference sft --reference-which best` を追加します。GRPO では正解との完全一致を報酬とし、検証報酬が最大のモデルを `best.pt` に保存します。マージ済み Run は `--source` に使えますが、`--resume` はできません。
+
+## HF LoRA SFT
+
+自作モデルの事前学習は不要です。チャットテンプレート付きトークナイザー、設定、safetensors 重みを含むローカルスナップショットを次のパスに配置します。生成時にも同じベースが必要です。
+
+```bash
+uv sync --extra hf
+uv run llm data prepare sft-demo
+uv run --extra hf llm train hf-sft --model data/hf-models/qwen2.5-0.5b-instruct --run-id hf-sft --dataset data/sft-demo.jsonl
+uv run --extra hf llm hf-generate "日本の首都は？" --run-id hf-sft --max-tokens 32
+uv run --extra hf llm studio
+```
+
+HF SFT は完了時または更新後の正常停止時に `runs/hf-sft/adapter/` を公開します。再開には対応していません。DPO・GRPO・HF SFT は学習と検証を分けるため、有効なデータが最低2行必要です。
+
+## 保存・再開
+
+通常の事前学習・SFT・DPO では評価間隔（既定50更新）と最終更新で `runs/<run_id>/latest.pt`、検証 loss 改善時に `best.pt` を保存します。再開は同じデータ・設定で元のコマンドに `--resume` を追加します。
+
+```bash
+uv run llm train pretrain --preset nano --max-steps 300 --resume
+```
+
+`--max-steps` は累計更新数です。上限を延長しても保存済みの学習率スケジュールを維持します。再開時に保存位置より先のログを切り戻します。別の実験には新しい `--run-id` を指定してください。任意で `--compile` を使えます。
+
+## Web UI
+
+```bash
+uv run llm studio
+```
+
+[Training Monitor](http://127.0.0.1:8765/) で学習方式を選び、指標を確認できます。SFT のマージ欄で保存したモデルと公開済み HF アダプターは Chat & Playground で選べます。HF では Top-10 を表示しません。[API ドキュメント](http://127.0.0.1:8765/docs) で入出力を確認できます。サーバーはローカルの単一プロセスで使います。学習・マージ・生成は同時に1件までで、CLI からの別プロセスは排他の対象外です。
+
+- `POST /api/jobs/{kind}`（`pretrain`、`sft`、`dpo`、`grpo`、`hf-sft`）が返す job_id を使い、`GET /api/jobs/{job_id}` で状態確認、`POST /api/jobs/{job_id}/stop` で停止します。
+- `GET /api/runs/{run_id}/stream` はログ先頭から metric イベントを配信します。
+- `POST /api/generate/stream` に `{"run_id":"sft","which":"best","chat":true,"prompt":"こんにちは"}` を渡すと、候補確率付きの token イベントと終了時の done が届きます。
+
+## プリセット
+
+語彙数 8,192、入出力の重み共有ありでの概算です。実際の語彙数により変わります。
+
+| 名前 | パラメータ数 | 幅 | 層 | Q / KV ヘッド | コンテキスト | 用途 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| nano | 12.6M | 384 | 6 | 6 / 2 | 512 | 動作確認 |
+| micro | 26.7M | 512 | 8 | 8 / 2 | 1024 | 日英入門 |
+| small | 81.8M | 768 | 12 | 12 / 4 | 1024 | 中規模実験 |
+| medium | 274.3M | 1024 | 24 | 16 / 4 | 2048 | 長文実験 |
+
+`env` の学習用メモリ見積もりは重み・勾配・Adam の状態を含みます。活性値や一時領域は別途必要です。メモリが不足する場合は `--batch-size` を下げて `--grad-accum` を増やします。
+
+## テスト
+
+```bash
+HF_HUB_OFFLINE=1 uv run --extra dev --extra hf pytest -q
+node --check src/small_llm/web/app.js
+uv run --extra dev ruff check src tests
+```
+
+テストはローカルの小規模データを使います。画面ロジックのテストには Node.js が必要です。リポジトリの Playwright と Chromium を導入済みなら、`node tests/posttrain_ui.cjs` でモック API を使った画面操作も確認できます。CUDA が見えない場合は GPU スモークだけをスキップします。

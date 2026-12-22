@@ -1,0 +1,2108 @@
+// Small LLM Studio: FastAPI (server.py) の API だけを使う画面ロジック。
+// 動的な文字列は必ず textContent / createTextNode 経由で挿入する(innerHTML は使わない)。
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TABS = ['training', 'chat', 'tokenizer', 'inspector'];
+const RUN_ID = /^[a-zA-Z0-9_-]{1,80}$/;
+const FALLBACK_VRAM = 32 * 1024 ** 3;
+
+const CMD = {
+  studio: 'uv run llm studio',
+  data: 'uv run llm data prepare tinystories-en --max-docs 5000',
+  tokenizer: 'uv run llm tokenizer train --vocab-size 8192',
+  pretrain: 'uv run llm train pretrain --preset nano --max-steps 300',
+  sftData: 'uv run llm data prepare sft-demo',
+};
+
+// config.py の PRESETS と同じ値。/api/env が取れないときだけ使う。
+const base = { vocab_size: 8192, rope_theta: 10000, tie_weights: true };
+const FALLBACK_PRESETS = {
+  nano: { ...base, d_model: 384, n_layers: 6, n_heads: 6, n_kv_heads: 2, context_len: 512 },
+  micro: { ...base, d_model: 512, n_layers: 8, n_heads: 8, n_kv_heads: 2, context_len: 1024 },
+  small: { ...base, d_model: 768, n_layers: 12, n_heads: 12, n_kv_heads: 4, context_len: 1024 },
+  medium: { ...base, d_model: 1024, n_layers: 24, n_heads: 16, n_kv_heads: 4, context_len: 2048 },
+};
+
+const state = {
+  env: null,
+  runs: [],
+  runId: null,
+  runSeq: 0,
+  rows: [],
+  stream: null,
+  checkpoints: [],
+  job: null,
+  pollTimer: 0,
+  gen: null,
+  generationSeq: 0,
+  insp: null,
+  node: 'attn', // Model Inspector で選択中の層。プリセットを切り替えても保つ。
+  nodeKey: 'attn', // 同じ層が図に 2 つある場合に、押した方を覚える。
+};
+
+/* ================= DOM と書式 ================= */
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs ?? {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+function s(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs ?? {})) el.setAttribute(key, value);
+  el.append(...children);
+  return el;
+}
+
+function icon(name) {
+  return s('svg', { class: 'icon', 'aria-hidden': 'true' }, s('use', { href: `#i-${name}` }));
+}
+
+const intFormat = new Intl.NumberFormat('ja-JP');
+const fmtInt = (n) => intFormat.format(n);
+const fmtCount = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : fmtInt(n));
+const fmtLoss = (n) => (Number.isFinite(n) ? n.toFixed(Math.abs(n) >= 100 ? 1 : 3) : '未計測');
+const fmtLr = (n) => (n === 0 ? '0' : n.toExponential(1));
+const fmtRate = (n) => (n >= 1000 ? fmtCount(n) : n.toFixed(n >= 100 || n === 0 ? 0 : 1));
+
+const fmtFixed = (n, digits) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+/** 非ゼロの極小割合は 0.00% に丸めない。 */
+const fmtPercent = (ratio) => {
+  const pct = ratio * 100;
+  return pct > 0 && pct < 0.01 ? '<0.01%' : `${fmtFixed(pct, ratio < 0.1 ? 2 : 1)}%`;
+};
+
+function fmtBytes(n) {
+  if (n >= 1024 ** 3) return `${fmtFixed(n / 1024 ** 3, n >= 10 * 1024 ** 3 ? 1 : 2)} GiB`;
+  if (n >= 1024 ** 2) return `${fmtFixed(n / 1024 ** 2, 1)} MiB`;
+  if (n >= 1024) return `${fmtFixed(n / 1024, 1)} KiB`;
+  return `${n} B`;
+}
+
+const store = {
+  get(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch { /* storage disabled: state lives only in this page */ }
+  },
+};
+
+function announce(message) {
+  $('#announce').textContent = message;
+}
+
+/* ================= API ================= */
+
+class ApiError extends Error {
+  constructor(status, message, fields = {}) {
+    super(message);
+    this.status = status;
+    this.fields = fields;
+  }
+}
+
+async function toError(response) {
+  let detail;
+  try { detail = (await response.json()).detail; } catch { /* non-JSON body such as a 500 page */ }
+  const fields = {};
+  let message = typeof detail === 'string' ? detail : `HTTP ${response.status}`;
+  if (Array.isArray(detail)) {
+    message = detail.map((item) => {
+      const name = item.loc?.slice(1).join('.');
+      if (name) fields[name] = item.msg;
+      return name ? `${name}: ${item.msg}` : item.msg;
+    }).join(' / ');
+  }
+  return new ApiError(response.status, message, fields);
+}
+
+async function request(path, { method, body, signal } = {}) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    setOffline(true);
+    throw new ApiError(0, 'API に接続できません');
+  }
+  setOffline(false);
+  if (!response.ok) throw await toError(response);
+  return response;
+}
+
+const api = async (path, options) => (await request(path, options)).json();
+
+/* ================= 通知・回復手順 ================= */
+
+function commandList(commands) {
+  return h('div', { class: 'commands' }, commands.map((command) => {
+    const code = h('code', { tabindex: '0' }, command); // 横スクロールをキーボードでも操作できるようにする
+    const button = h('button', { type: 'button', class: 'btn btn-quiet btn-icon', 'aria-label': `コマンドをコピー: ${command}` }, icon('copy'));
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(command);
+        button.replaceChildren(icon('check'));
+        announce('コマンドをコピーしました');
+        setTimeout(() => button.replaceChildren(icon('copy')), 1600);
+      } catch {
+        getSelection().selectAllChildren(code);
+        announce('コピーできないため、コマンドを選択しました');
+      }
+    });
+    return h('div', { class: 'command' }, code, button);
+  }));
+}
+
+/** サーバーの status と detail から、次に取る操作を決める。 */
+function advise(status, message) {
+  const tell = (title, text, commands) => ({ title, text, commands });
+  if (status === 0) return tell('API に接続できません', 'studio/ ディレクトリでサーバーを起動してから、ページを再読み込みしてください。', [CMD.studio]);
+  if (status === 503) return tell('HF の追加パッケージが必要です', '次のコマンドで Studio を再起動してください。', ['uv run --extra hf llm studio']);
+  if (status === 409) return tell('GPU は使用中です (409)', '学習か生成が実行中です。終了を待つか、実行中の処理を停止してからもう一度試してください。');
+  if (/mismatch/.test(message) && !/step or metrics/.test(message)) return tell('モデルとトークナイザーが一致しません', `トークナイザーを作り直すと、以前のチェックポイントは使えなくなります。元の data/ を戻すか、学習し直してください。詳細: ${message}`);
+  if (/tokenizer\.json|train tokenizer first/.test(message)) return tell('トークナイザーが未学習です', 'データを準備してトークナイザーを学習すると使えるようになります。', [CMD.data, CMD.tokenizer]);
+  if (/(train|val)\.(bin|json)\b/.test(message)) return tell('学習データがありません', 'データの準備とトークナイザー学習を先に実行してください。', [CMD.data, CMD.tokenizer]);
+  if (/No such file/.test(message) && /dpo-demo|grpo-demo/.test(message)) {
+    const demo = message.includes('dpo-demo') ? 'dpo-demo' : 'grpo-demo';
+    return tell('学習データを確認してください', message, [`uv run llm data prepare ${demo}`]);
+  }
+  if (/sft-demo\.jsonl/.test(message)) return tell('SFT データがありません', 'デモ用の対話データを作成してから開始してください。', [CMD.sftData]);
+  if (/\.pt\b/.test(message) && !/invalid checkpoint|cannot resume/.test(message)) return tell('チェックポイントがありません', `先に事前学習を実行してください。詳細: ${message}`, [CMD.pretrain]);
+  if (/output run exists/.test(message)) return tell('出力先が使用済みです', '新しい Run ID を入力してください。');
+  if (/run exists/.test(message)) return tell('同じ Run ID が既にあります', '別の Run ID を指定するか、詳細設定の「チェックポイントから再開」を有効にしてください。');
+  if (/training settings changed|cannot resume/.test(message)) return tell('再開できません', `再開には保存時と同じ設定が必要です (変えられるのは最大ステップだけです)。詳細: ${message}`);
+  if (/out of memory/i.test(message)) return tell('GPU メモリが足りません', 'バッチサイズを下げて勾配累積を増やすか、小さいプリセットを選んでください。');
+  if (/context_len/.test(message)) return tell('プロンプトが長すぎます', 'このモデルのコンテキスト長を超えています。プロンプトを短くしてください。');
+  if (status === 422) return tell('入力内容を確認してください (422)', message);
+  if (status === 404) return tell('見つかりません (404)', `一覧を更新して選び直してください。詳細: ${message}`);
+  return tell('処理に失敗しました', `サーバーのログを確認してください。詳細: ${message}`);
+}
+
+function notice({ title, text, commands }, { error = true, actions = [] } = {}) {
+  return h('div', { class: `notice${error ? ' notice-error' : ''}` },
+    icon('alert'),
+    h('div', { class: 'notice-body' },
+      h('strong', null, title),
+      text ? h('p', null, text) : null,
+      commands ? commandList(commands) : null,
+      actions,
+    ),
+  );
+}
+
+const errorNotice = (error, options) => notice(advise(error.status, error.message), options);
+
+function emptyState(title, text, { commands, actions = [] } = {}) {
+  return h('div', { class: 'empty' },
+    h('strong', null, title),
+    text ? h('p', null, text) : null,
+    commands ? commandList(commands) : null,
+    actions,
+  );
+}
+
+let offline = false;
+function setOffline(value) {
+  if (offline === value) return;
+  offline = value;
+  const box = $('#offline');
+  box.hidden = !value;
+  box.replaceChildren(...(value ? [notice(advise(0, ''), {
+    actions: h('button', { type: 'button', class: 'btn btn-small', onclick: () => location.reload() }, icon('refresh'), '再読み込み'),
+  })] : []));
+}
+
+/* ================= ヘッダー・テーマ・タブ ================= */
+
+function envBadge(label, ok, title) {
+  return h('li', { class: 'badge', 'data-ok': ok === undefined ? null : String(ok), title },
+    ok === undefined ? null : icon(ok ? 'check' : 'x'),
+    ok === false ? `${label} 非対応` : label,
+  );
+}
+
+async function loadEnv() {
+  const list = $('#env');
+  try {
+    state.env = await api('/api/env');
+  } catch {
+    list.replaceChildren(h('li', null, h('button', { type: 'button', class: 'btn btn-small', onclick: loadEnv }, icon('refresh'), 'GPU 情報を再取得')));
+    return;
+  }
+  const env = state.env;
+  const device = env.gpu ?? (env.device === 'cuda' ? 'CUDA' : 'CPU 実行');
+  list.replaceChildren(
+    envBadge(env.arch ? `${device} / ${env.arch}` : device, undefined, env.cuda ? `CUDA ${env.cuda}` : 'CUDA は使われていません'),
+    envBadge(env.vram ? `VRAM ${fmtBytes(env.vram)}` : 'VRAM なし'),
+    envBadge('BF16', Boolean(env.bf16)),
+    envBadge('SDPA', Boolean(env.sdpa), env.error),
+  );
+  renderPresetCards();
+  renderInspector();
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const light = theme === 'light';
+  const button = $('#theme-toggle');
+  button.setAttribute('aria-pressed', String(light));
+  button.replaceChildren(icon(light ? 'moon' : 'sun'));
+}
+
+const currentTab = () => TABS.find((name) => !$(`#panel-${name}`).hidden) ?? 'training';
+
+function selectTab(name, focus = false) {
+  for (const id of TABS) {
+    const tab = $(`#tab-${id}`);
+    const active = id === name;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    $(`#panel-${id}`).hidden = !active;
+    if (active && focus) tab.focus();
+  }
+  history.replaceState(null, '', `#${name}`);
+}
+
+function bindTabs() {
+  for (const name of TABS) $(`#tab-${name}`).addEventListener('click', () => selectTab(name));
+  $('.tabs').addEventListener('keydown', (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const index = TABS.indexOf(currentTab());
+    const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: TABS.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectTab(TABS[(next + TABS.length) % TABS.length], true);
+  });
+  addEventListener('hashchange', () => {
+    const name = location.hash.slice(1);
+    if (TABS.includes(name)) selectTab(name);
+  });
+}
+
+/* ================= グラフ ================= */
+
+function niceTicks(min, max, count = 4) {
+  const raw = (max - min) / count;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].find((m) => m * power >= raw) * power;
+  const ticks = [];
+  for (let i = Math.floor(min / step); i <= Math.ceil(max / step); i++) ticks.push(i * step);
+  return ticks;
+}
+
+/** 点が画素より多い場合、区間ごとの最小・最大だけ残して形を保つ。 */
+function decimate(points, buckets) {
+  if (points.length <= buckets * 2) return points;
+  const size = points.length / buckets;
+  const out = [points[0]];
+  for (let b = 0; b < buckets; b++) {
+    const part = points.slice(Math.floor(b * size), Math.floor((b + 1) * size));
+    if (!part.length) continue;
+    let low = part[0];
+    let high = part[0];
+    for (const p of part) {
+      if (p[1] < low[1]) low = p;
+      if (p[1] > high[1]) high = p;
+    }
+    out.push(...(low[0] < high[0] ? [low, high] : [high, low]));
+  }
+  out.push(points.at(-1));
+  return out;
+}
+
+function createChart(container, { name, series, format, fromZero = false, zeroText }) {
+  const svg = s('svg', { tabindex: '0', role: 'group' });
+  const tooltip = h('div', { class: 'tooltip', hidden: true });
+  container.append(svg, tooltip);
+  let rows = [];
+  let hover = null; // 参照中の step
+  let geometry = null;
+
+  const rowIndex = (step) => {
+    let low = 0;
+    let high = rows.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (rows[mid].step < step) low = mid + 1;
+      else high = mid;
+    }
+    return low > 0 && step - rows[low - 1].step < rows[low].step - step ? low - 1 : low;
+  };
+
+  function draw() {
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (!width || !height) return;
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    const points = series.map((line) => rows.filter((r) => Number.isFinite(r[line.key])).map((r) => [r.step, r[line.key]]));
+    const values = points.flat().map((p) => p[1]);
+    const blank = !values.length ? '最初のステップを待っています' : zeroText && values.every((v) => v === 0) ? zeroText : null;
+    if (blank) {
+      geometry = null;
+      tooltip.hidden = true;
+      svg.setAttribute('aria-label', `${name}のグラフ。${blank}`);
+      svg.replaceChildren(s('text', { class: 'tick', x: width / 2, y: height / 2, 'text-anchor': 'middle' }, blank));
+      return;
+    }
+    let min = fromZero ? 0 : values.reduce((a, b) => Math.min(a, b));
+    let max = values.reduce((a, b) => Math.max(a, b));
+    if (min === max) {
+      const pad = Math.abs(max) * 0.1 || 1;
+      max += pad;
+      if (!fromZero) min -= pad;
+    }
+    const ticks = niceTicks(min, max);
+    min = ticks[0];
+    max = ticks.at(-1);
+    const box = { left: 62, right: width - 10, top: 8, bottom: height - 22 };
+    const first = rows[0].step;
+    const last = rows.at(-1).step;
+    const x = (step) => (first === last ? (box.left + box.right) / 2 : box.left + ((step - first) / (last - first)) * (box.right - box.left));
+    const y = (value) => box.bottom - ((value - min) / (max - min)) * (box.bottom - box.top);
+    geometry = { x, y, box, width, first, last };
+
+    const nodes = [];
+    for (const tick of ticks) {
+      nodes.push(s('line', { class: 'grid-line', x1: box.left, x2: box.right, y1: y(tick), y2: y(tick) }));
+      nodes.push(s('text', { class: 'tick', x: box.left - 8, y: y(tick) + 3.5, 'text-anchor': 'end' }, format(tick)));
+    }
+    const steps = first === last ? [first] : [...new Set([first, Math.round((first + last) / 2), last])];
+    steps.forEach((step, i) => {
+      const anchor = steps.length === 1 ? 'middle' : i === 0 ? 'start' : i === steps.length - 1 ? 'end' : 'middle';
+      nodes.push(s('text', { class: 'tick', x: x(step), y: height - 6, 'text-anchor': anchor }, fmtInt(step)));
+    });
+    series.forEach((line, i) => {
+      const data = points[i];
+      if (!data.length) return;
+      const path = decimate(data, Math.round(box.right - box.left))
+        .map(([step, value], n) => `${n ? 'L' : 'M'}${x(step).toFixed(1)} ${y(value).toFixed(1)}`).join('');
+      nodes.push(s('path', { class: `series series-${line.tone}`, d: path }));
+      const marks = line.markers && data.length <= 60 ? data : [data.at(-1)];
+      for (const [step, value] of marks) nodes.push(s('circle', { class: `dot dot-${line.tone}`, cx: x(step), cy: y(value), r: 4 }));
+    });
+    const latest = series.map((line, i) => (points[i].length ? `${line.label} ${format(points[i].at(-1)[1])}` : null)).filter(Boolean).join('、');
+    svg.setAttribute('aria-label', `${name}のグラフ。最新は ${latest}。左右の矢印キーで各ステップの値を確認できます`);
+    nodes.push(s('g', { class: 'cursor' }));
+    svg.replaceChildren(...nodes);
+    drawCursor();
+  }
+
+  function drawCursor() {
+    const layer = $('.cursor', svg);
+    if (hover === null || !geometry || !layer) {
+      tooltip.hidden = true;
+      layer?.replaceChildren();
+      return;
+    }
+    const row = rows[rowIndex(hover)];
+    const { x, y, box, width } = geometry;
+    const cx = x(row.step);
+    const marks = [s('line', { class: 'crosshair', x1: cx, x2: cx, y1: box.top, y2: box.bottom })];
+    const lines = [h('strong', null, `step ${fmtInt(row.step)}`)];
+    for (const line of series) {
+      const value = row[line.key];
+      if (!Number.isFinite(value)) continue;
+      marks.push(s('circle', { class: `dot dot-${line.tone}`, cx, cy: y(value), r: 5 }));
+      lines.push(h('span', null, series.length > 1 ? h('i', { class: `key key-${line.tone}` }) : null, `${line.label} ${format(value)}`));
+    }
+    layer.replaceChildren(...marks);
+    tooltip.replaceChildren(...lines);
+    tooltip.hidden = false;
+    const left = cx + 12 + tooltip.offsetWidth > width ? cx - 12 - tooltip.offsetWidth : cx + 12;
+    tooltip.style.left = `${Math.max(0, left)}px`;
+  }
+
+  svg.addEventListener('pointermove', (event) => {
+    if (!geometry) return;
+    const { box, first, last } = geometry;
+    const px = event.clientX - svg.getBoundingClientRect().left;
+    const ratio = Math.min(1, Math.max(0, (px - box.left) / (box.right - box.left)));
+    hover = first + ratio * (last - first);
+    drawCursor();
+  });
+  svg.addEventListener('pointerleave', () => { hover = null; drawCursor(); });
+  svg.addEventListener('blur', () => { hover = null; drawCursor(); });
+  svg.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && hover !== null) {
+      event.preventDefault();
+      hover = null;
+      drawCursor();
+      return;
+    }
+    if (!rows.length) return;
+    const index = hover === null ? rows.length - 1 : rowIndex(hover);
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: rows.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const row = rows[Math.min(rows.length - 1, Math.max(0, next))];
+    hover = row.step;
+    drawCursor();
+    announce(tooltip.textContent);
+  });
+  new ResizeObserver(draw).observe(container);
+
+  return {
+    update(next) {
+      rows = next;
+      draw();
+    },
+  };
+}
+
+/* ================= Training Monitor ================= */
+
+const extraMetrics = [
+  { key: 'margin', label: 'Margin', format: fmtLoss },
+  { key: 'accuracy', label: 'Accuracy', format: fmtLoss },
+  { key: 'reward_chosen', label: 'Chosen reward', format: fmtLoss },
+  { key: 'reward_rejected', label: 'Rejected reward', format: fmtLoss },
+  { key: 'reward', label: 'Reward', format: fmtLoss },
+  { key: 'val_reward', label: 'Val reward', format: fmtLoss },
+  { key: 'reward_std', label: 'Reward std', format: fmtLoss },
+  { key: 'kl', label: 'KL', format: fmtLoss },
+  { key: 'clip_fraction', label: 'Clip fraction', format: fmtLoss },
+  { key: 'zero_advantage_fraction', label: 'Zero adv', format: fmtLoss },
+  { key: 'optimizer_steps', label: 'Opt steps', format: fmtInt },
+  { key: 'trainable_params', label: '学習対象パラメータ', format: fmtInt, chartFormat: fmtCount },
+];
+
+function measuredMetrics() {
+  return extraMetrics.filter(({ key }) => state.rows.some((row) => Number.isFinite(row[key])));
+}
+
+let charts = [];
+
+function createCharts() {
+  charts = [
+    createChart($('#chart-loss'), {
+      name: 'Loss',
+      format: fmtLoss,
+      series: [
+        { key: 'loss', label: 'Train', tone: 'train' },
+        { key: 'val_loss', label: 'Val', tone: 'val', markers: true },
+      ],
+    }),
+    createChart($('#chart-lr'), { name: '学習率', format: fmtLr, fromZero: true, series: [{ key: 'lr', label: 'lr', tone: 'train' }] }),
+    createChart($('#chart-tps'), { name: 'Tokens/秒', format: fmtRate, fromZero: true, series: [{ key: 'tokens_per_second', label: 'tok/s', tone: 'train' }] }),
+    createChart($('#chart-vram'), { name: 'VRAM 使用量', format: (v) => (v ? fmtBytes(v) : '0'), fromZero: true, zeroText: 'CPU 実行のため VRAM は 0 です', series: [{ key: 'vram', label: 'VRAM', tone: 'train' }] }),
+  ];
+  for (const metric of extraMetrics) {
+    const { key, label, format, chartFormat = format } = metric;
+    const plot = h('div', { class: 'plot', id: `chart-${key}` });
+    metric.figure = h('figure', { class: 'chart', hidden: true },
+      h('figcaption', null, h('h3', null, label)), plot);
+    $('.charts').append(metric.figure);
+    metric.chart = createChart(plot, {
+      name: label, format: chartFormat,
+      series: [{ key, label, tone: 'train', markers: true }],
+    });
+  }
+}
+
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    renderRun();
+  });
+}
+
+let samplesKey = '';
+function renderRun() {
+  const rows = state.rows;
+  const last = rows.at(-1);
+  let val;
+  for (let i = rows.length - 1; i >= 0 && !val; i--) if (Number.isFinite(rows[i].val_loss)) val = rows[i];
+  const total = state.job?.run_id === state.runId ? state.job.max_steps : null;
+  const readout = (label, value, sub) => h('div', null, h('dt', null, label), h('dd', null, value, sub ? h('small', null, sub) : null));
+  const measured = measuredMetrics();
+  for (const metric of extraMetrics) {
+    metric.figure.hidden = !measured.includes(metric);
+    if (!metric.figure.hidden) metric.chart.update(rows);
+  }
+  $('#readouts').replaceChildren(
+    readout('Step', last ? fmtInt(last.step) : '未取得', total ? `/ ${fmtInt(total)}` : ''),
+    readout('Train loss', last ? fmtLoss(last.loss) : '未取得'),
+    readout('Val loss', val ? fmtLoss(val.val_loss) : '未計測', val ? `step ${fmtInt(val.step)}` : ''),
+    readout('Tokens / 秒', last ? fmtRate(last.tokens_per_second) : '未取得'),
+    readout('VRAM 使用量', last ? fmtBytes(last.vram) : '未取得'),
+    ...measured.map(({ key, label, format }) => {
+      const row = rows.findLast((r) => Number.isFinite(r[key]));
+      return readout(label, format(row[key]), row === last ? '' : `step ${fmtInt(row.step)}`);
+    }),
+  );
+  for (const chart of charts) chart.update(rows);
+  renderSamples();
+  if ($('#table-details').open) renderTable();
+  renderProgress();
+}
+
+function renderSamples() {
+  const samples = state.rows.filter((r) => typeof r.sample === 'string');
+  const key = `${state.runId}:${samples.length}:${samples.at(-1)?.step}:${samples.at(-1)?.sample}`;
+  if (key === samplesKey) return;
+  samplesKey = key;
+  $('#samples').replaceChildren(...(samples.length
+    ? samples.slice(-50).reverse().map((row) => h('li', null,
+      h('p', { class: 'sample-meta' }, `step ${fmtInt(row.step)}`, h('br'), `val ${fmtLoss(row.val_loss)}`),
+      h('p', { class: 'sample-text' }, row.sample || '(空の出力)'),
+    ))
+    : [h('li', { class: 'sample-empty' }, '生成サンプルは評価間隔 (eval_interval)ごとのチェックポイント保存時に追加されます。')]));
+}
+
+function renderTable() {
+  const extra = measuredMetrics();
+  const head = ['Step', 'Train loss', 'Val loss', '学習率', 'Tokens / 秒', 'VRAM 使用量', ...extra.map(({ label }) => label)];
+  const table = $('#metric-table');
+  if (!state.rows.length) {
+    table.replaceChildren(h('p', { class: 'hint' }, '最初のステップを待っています'));
+    return;
+  }
+  table.replaceChildren(h('table', { role: 'table' },
+    h('thead', null, h('tr', { role: 'row' }, head.map((name) => h('th', { scope: 'col' }, name)))),
+    h('tbody', { role: 'rowgroup' }, state.rows.slice(-100).reverse().map((r) => h('tr', { role: 'row' },
+      [fmtInt(r.step), fmtLoss(r.loss), fmtLoss(r.val_loss), fmtLr(r.lr), fmtRate(r.tokens_per_second), fmtBytes(r.vram),
+        ...extra.map(({ key, format }) => Number.isFinite(r[key]) ? format(r[key]) : '未計測')]
+        .map((cell, i) => h('td', { role: 'cell', 'data-label': head[i] }, cell)),
+    ))),
+  ));
+}
+
+function ingest(row) {
+  const rows = state.rows;
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (rows[mid].step < row.step) low = mid + 1;
+    else high = mid;
+  }
+  const old = rows[low];
+  if (old) {
+    // SSE は接続のたびに先頭から再送する。同じ行は無視し、再開で書き直された行は以降を差し替える。
+    if (Object.keys(old).length === Object.keys(row).length && Object.keys(row).every((key) => old[key] === row[key])) return;
+    rows.length = low;
+  }
+  rows.push(row);
+  scheduleRender();
+}
+
+function setLive(kind, text) {
+  const live = $('#live');
+  live.dataset.state = kind;
+  if (live.textContent !== text) live.textContent = text;
+}
+
+function closeStream() {
+  state.stream?.close();
+  state.stream = null;
+}
+
+function openStream(runId) {
+  closeStream();
+  const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream`);
+  state.stream = source;
+  source.onopen = () => setLive('live', 'ライブ更新中');
+  source.addEventListener('metric', (event) => {
+    if (source === state.stream) ingest(JSON.parse(event.data));
+  });
+  source.onerror = () => {
+    if (source.readyState === EventSource.CLOSED) setLive('error', 'ライブ更新が停止しました。更新ボタンで再接続できます');
+    else setLive('idle', '再接続中');
+  };
+}
+
+async function selectRun(runId) {
+  const seq = ++state.runSeq;
+  closeStream();
+  if (state.runId !== runId) state.rows = [];
+  state.runId = runId;
+  store.set('slm-run', runId);
+  $('#run-select').value = runId;
+  $('#run-empty').hidden = true;
+  $('#run-view').hidden = false;
+  setLive('idle', '読み込み中');
+  scheduleRender();
+  try {
+    const rows = await api(`/api/runs/${encodeURIComponent(runId)}/metrics`);
+    if (seq !== state.runSeq) return;
+    state.rows = rows;
+    scheduleRender();
+    openStream(runId);
+  } catch (error) {
+    if (seq !== state.runSeq) return;
+    setLive('error', '読み込みに失敗しました');
+    $('#run-view').hidden = true;
+    $('#run-empty').hidden = false;
+    $('#run-empty').replaceChildren(errorNotice(error, {
+      actions: h('button', { type: 'button', class: 'btn btn-small', onclick: () => selectRun(runId) }, icon('refresh'), '再試行'),
+    }));
+  }
+}
+
+function showNoRuns() {
+  closeStream();
+  state.runSeq++;
+  state.runId = null;
+  state.rows = [];
+  setLive('idle', '未接続');
+  $('#run-view').hidden = true;
+  const box = $('#run-empty');
+  box.hidden = false;
+  if ($('.empty', box)) return;
+  box.replaceChildren(emptyState('まだ Run がありません', 'studio/ で次の手順を実行します。手順 1・2 の後は、起動フォームからも学習できます。', {
+    commands: [CMD.data, CMD.tokenizer, CMD.pretrain],
+    actions: h('button', { type: 'button', class: 'btn to-form', onclick: () => {
+      $('#job-form').scrollIntoView({ block: 'nearest' });
+      $('#f-run_id').focus();
+    } }, icon('play'), '起動フォームへ'),
+  }));
+}
+
+async function refreshRuns() {
+  let runs;
+  try {
+    runs = await api('/api/runs');
+  } catch (error) {
+    if (!state.runId) {
+      $('#run-empty').hidden = false;
+      $('#run-empty').replaceChildren(errorNotice(error));
+    }
+    return state.runs;
+  }
+  const changed = runs.join('\n') !== state.runs.join('\n');
+  state.runs = runs;
+  const select = $('#run-select');
+  if (changed || !select.options.length) {
+    select.replaceChildren(...(runs.length ? runs.map((id) => h('option', { value: id }, id)) : [h('option', { value: '' }, 'Run なし')]));
+    select.disabled = !runs.length;
+
+  }
+  if (!runs.length) showNoRuns();
+  else if (!runs.includes(state.runId)) {
+    const saved = store.get('slm-run');
+    selectRun(runs.includes(saved) ? saved : runs.at(-1));
+  } else select.value = state.runId;
+  return runs;
+}
+
+/* ---------- ジョブ ---------- */
+
+const STATUS = {
+  running: ['refresh', '実行中'],
+  stopping: ['stop', '停止を要求しました'],
+  completed: ['check', '完了'],
+  stopped: ['stop', '停止しました'],
+  failed: ['x', '失敗'],
+  lost: ['alert', '状態不明'],
+};
+
+function saveJob() {
+  const job = state.job;
+  store.set('slm-job', job && job.status === 'running' ? JSON.stringify(job) : null);
+}
+
+function renderJob() {
+  const job = state.job;
+  const box = $('#job');
+  box.hidden = !job;
+  if (!job) {
+    box.replaceChildren();
+    delete box.dataset.key;
+    return;
+  }
+  const shown = job.status === 'running' && job.stopping ? 'stopping' : job.status;
+  const key = `${job.job_id}:${shown}`;
+  if (box.dataset.key === key) return renderProgress();
+  box.dataset.key = key;
+  const [mark, label] = STATUS[shown] ?? STATUS.lost;
+  const action = job.status === 'running'
+    ? h('button', { type: 'button', class: 'btn btn-danger btn-small', disabled: job.stopping, onclick: stopJob }, icon('stop'), '停止')
+    : h('button', { type: 'button', class: 'btn btn-small', onclick: dismissJob }, '閉じる');
+  box.replaceChildren(
+    h('div', { class: 'job-head' },
+      h('span', { class: 'status', 'data-status': shown }, icon(mark), label),
+      h('span', { class: 'job-name', title: job.job_id }, `${job.kind} / ${job.run_id} / job ${job.job_id.slice(0, 8)}`),
+      action,
+    ),
+    h('div', { class: 'progress', role: 'progressbar', 'aria-label': '学習の進捗', 'aria-valuemin': '0', 'aria-valuemax': String(job.max_steps) }, h('i')),
+  );
+  if (job.status === 'failed') box.append(notice(advise(undefined, job.error ?? '原因が返されませんでした')));
+  if (job.status === 'lost') box.append(notice({ title: 'ジョブが見つかりません (404)', text: 'サーバーが再起動されたため状態を確認できません。Run の一覧で学習結果を確認してください。' }));
+  announce(`学習ジョブ ${job.run_id}: ${label}`);
+  renderProgress();
+}
+
+function renderProgress() {
+  const job = state.job;
+  const bar = $('#job .progress');
+  if (!job || !bar) return;
+  bar.hidden = job.run_id !== state.runId;
+  const step = Math.min(job.max_steps, state.rows.at(-1)?.step ?? 0);
+  bar.setAttribute('aria-valuenow', String(step));
+  bar.firstChild.style.transform = `scaleX(${step / job.max_steps})`;
+}
+
+function dismissJob() {
+  state.job = null;
+  saveJob();
+  renderJob();
+}
+
+async function stopJob() {
+  const job = state.job;
+  if (!job || job.status !== 'running') return;
+  job.stopping = true;
+  renderJob();
+  try {
+    await api(`/api/jobs/${encodeURIComponent(job.job_id)}/stop`, { method: 'POST' });
+  } catch (error) {
+    if (state.job !== job || job.status !== 'running') return;
+    job.stopping = false;
+    $('#job-error').replaceChildren(errorNotice(error));
+    renderJob();
+  }
+}
+
+let ticks = 0;
+async function pollJob() {
+  clearTimeout(state.pollTimer);
+  const job = state.job;
+  if (!job || job.status !== 'running') return;
+  try {
+    const result = await api(`/api/jobs/${encodeURIComponent(job.job_id)}`);
+    if (state.job !== job) return;
+    Object.assign(job, result);
+  } catch (error) {
+    if (state.job !== job) return;
+    if (error.status === 404) {
+      job.status = 'lost';
+      saveJob();
+      renderJob();
+    } else state.pollTimer = setTimeout(pollJob, 3000);
+    return;
+  }
+  saveJob();
+  renderJob();
+  const runs = await refreshRuns();
+  if (state.job !== job) return;
+  // metrics.jsonl ができるまで Run は一覧に現れないので、現れた時点で追跡を始める。
+  if (!job.attached && job.status !== 'failed' && runs.includes(job.run_id)) {
+    job.attached = true;
+    saveJob();
+    selectRun(job.run_id);
+  }
+  if (job.status === 'running') {
+    if (++ticks % 8 === 0) refreshCheckpoints();
+    state.pollTimer = setTimeout(pollJob, 1500);
+    return;
+  }
+  if (job.status !== 'failed' && state.runId === job.run_id) selectRun(job.run_id);
+  refreshCheckpoints();
+}
+
+function renderPresetCards() {
+  const grid = $('#preset-grid');
+  const current = $('input[name="preset"]:checked', grid)?.value ?? 'nano';
+  grid.replaceChildren(...Object.keys(FALLBACK_PRESETS).map((name) => {
+    const config = presetConfig(name);
+    return h('label', { class: 'preset' },
+      h('input', { type: 'radio', name: 'preset', value: name, checked: name === current }),
+      h('span', null, h('b', null, name), h('small', null, `${fmtCount(breakdown(config).total)} / ctx ${fmtInt(config.context_len)}`)),
+    );
+  }));
+}
+
+function jobKind() {
+  return $('input[name="kind"]:checked').value;
+}
+
+function syncJobKind() {
+  const kind = jobKind();
+  const preference = kind === 'dpo' || kind === 'grpo';
+  for (const el of $$('.job-form [data-for]')) el.hidden = !el.dataset.for.split(' ').includes(kind);
+  $('#lora-fields').hidden = !(kind === 'hf-sft' || (kind === 'sft' && $('#job-form').elements.lora.checked));
+  const defaults = {
+    run_id: kind, source: preference ? 'sft' : 'pretrain',
+    dataset: `data/${preference ? kind : 'sft'}-demo.jsonl`,
+    max_steps: kind === 'pretrain' ? '300' : '50',
+    lr: kind === 'pretrain' ? '3e-4' : preference ? '5e-6' : '5e-5',
+  };
+  for (const [name, value] of Object.entries(defaults)) {
+    const input = $(`#f-${name}`);
+    if (!input.dataset.dirty) input.value = value;
+  }
+  clearFormErrors();
+}
+
+function clearFormErrors() {
+  $('#job-error').replaceChildren();
+  for (const input of $$('#job-form [aria-invalid]')) input.removeAttribute('aria-invalid');
+  for (const el of $$('#job-form .error')) el.textContent = '';
+}
+
+function showFieldErrors(errors) {
+  let first = null;
+  for (const [field, message] of Object.entries(errors)) {
+    const name = field.replace(/^lora\./, '');
+    const input = document.getElementById(`f-${name}`);
+    if (!input || input.closest('[hidden]')) continue;
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', `e-${name}`);
+    $(`#e-${name}`).textContent = message;
+    if (input.closest('details')) input.closest('details').open = true;
+    first ??= input;
+  }
+  first?.focus();
+  return first;
+}
+
+function readJobForm() {
+  const form = $('#job-form');
+  const kind = jobKind();
+  const errors = {};
+  const text = (name) => form.elements[name].value.trim();
+  const number = (name, valid, message) => {
+    const raw = text(name);
+    const value = Number(raw);
+    if (raw === '' || !Number.isFinite(value) || !valid(value)) errors[name] = message;
+    return value;
+  };
+  const atLeast = (name, min) => number(name, (v) => Number.isSafeInteger(v) && v >= min, `${min} 以上の整数を入力してください`);
+  const positive = (name) => number(name, (v) => v > 0, '0 より大きい数値を入力してください');
+  const runId = (name) => {
+    const value = text(name);
+    if (!RUN_ID.test(value)) errors[name] = '半角英数字と _ - のみ、80 文字以内で入力してください';
+    return value;
+  };
+
+  const body = {
+    run_id: runId('run_id'),
+    batch_size: atLeast('batch_size', 1),
+    max_steps: atLeast('max_steps', 1),
+    warmup: atLeast('warmup', 0),
+    lr: positive('lr'),
+    grad_accum: atLeast('grad_accum', 1),
+    grad_clip: positive('grad_clip'),
+    eval_interval: atLeast('eval_interval', 1),
+    seed: number('seed', Number.isSafeInteger, '整数を入力してください'),
+    compile: form.elements.compile.checked,
+  };
+  if (kind !== 'hf-sft') body.resume = form.elements.resume.checked;
+  if (kind === 'pretrain') body.preset = $('input[name="preset"]:checked').value;
+  else {
+    body.dataset = text('dataset');
+    if (!body.dataset.endsWith('.jsonl')) errors.dataset = 'data/ 内の .jsonl ファイルを指定してください';
+    if (kind === 'hf-sft') {
+      body.model = text('model');
+      if (!body.model) errors.model = 'data/hf-models/ 内のフォルダーを指定してください';
+      body.max_length = atLeast('max_length', 1);
+    } else {
+      body.source = runId('source');
+      body.source_which = text('source_which');
+    }
+    if (kind === 'hf-sft' || (kind === 'sft' && form.elements.lora.checked)) {
+      const settings = {
+        rank: atLeast('rank', 1), alpha: positive('alpha'),
+        dropout: number('dropout', (v) => v >= 0 && v < 1, '0 以上 1 未満で入力してください'),
+      };
+      if (kind === 'sft') body.lora = settings;
+      else Object.assign(body, settings);
+    }
+    if (kind === 'dpo' || kind === 'grpo') {
+      if (text('reference')) body.reference = runId('reference');
+      if (text('reference_which')) body.reference_which = text('reference_which');
+    }
+    if (kind === 'dpo') body.beta = positive('beta');
+    if (kind === 'grpo') {
+      body.group_size = atLeast('group_size', 2);
+      if (body.group_size > 8) errors.group_size = '2〜8 の整数を入力してください';
+      body.max_new_tokens = atLeast('max_new_tokens', 1);
+      if (body.max_new_tokens > 128) errors.max_new_tokens = '1〜128 の整数を入力してください';
+      body.kl_beta = number('kl_beta', (v) => v >= 0, '0 以上で入力してください');
+      body.clip_eps = number('clip_eps', (v) => v > 0 && v < 1, '0 より大きく 1 未満で入力してください');
+      body.policy_updates = atLeast('policy_updates', 1);
+    }
+  }
+  return { kind, body, errors };
+}
+
+async function submitJob(event) {
+  event.preventDefault();
+  clearFormErrors();
+  const { kind, body, errors } = readJobForm();
+  if (Object.keys(errors).length) return showFieldErrors(errors);
+  const button = $('#job-submit');
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  $('span', button).textContent = '起動中';
+  try {
+    const result = await api(`/api/jobs/${kind}`, { body });
+    state.job = { ...result, kind, max_steps: body.max_steps, attached: false };
+    saveJob();
+    renderJob();
+    pollJob();
+    $('#job').scrollIntoView({ block: 'nearest' });
+  } catch (error) {
+    const fields = error.fields ?? {};
+    if (error.status === 422 && !Object.keys(fields).length) {
+      if (error.message.includes('hf-models')) fields.model = error.message;
+      else if (error.message.includes('data/')) fields.dataset = error.message;
+    }
+    const first = showFieldErrors(fields);
+    const running = error.status === 409 && state.job?.status === 'running';
+    $('#job-error').replaceChildren(errorNotice(error, {
+      actions: running ? h('button', { type: 'button', class: 'btn btn-danger btn-small', onclick: stopJob }, icon('stop'), '実行中の学習を停止') : [],
+    }));
+    if (!first) $('#job-error').focus();
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    $('span', button).textContent = '学習を開始';
+  }
+}
+
+async function submitMerge(event) {
+  event.preventDefault();
+  const button = $('#merge-form button');
+  const status = $('#merge-status');
+  const output = $('#merge-id');
+  const body = { adapter_run: $('#adapter-run').value, run_id: output.value };
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  status.textContent = 'マージ中';
+  output.removeAttribute('aria-invalid');
+  try {
+    await api('/api/lora/merge', { body });
+    status.textContent = `${body.run_id} / latest を保存しました。Playground で選択できます。`;
+    await refreshCheckpoints();
+  } catch (error) {
+    status.replaceChildren(errorNotice(error));
+    if (error.status === 422 && /output run exists|run_id/.test(error.message)) {
+      output.setAttribute('aria-invalid', 'true');
+      output.focus();
+    } else if (error.status === 422 || error.status === 404) $('#adapter-run').focus();
+  } finally {
+    button.removeAttribute('aria-busy');
+    button.disabled = !$('#adapter-run').value;
+  }
+}
+
+function bindTraining() {
+  createCharts();
+  syncJobKind();
+  $('#merge-form').addEventListener('submit', submitMerge);
+  $('#merge-id').addEventListener('input', (event) => event.target.removeAttribute('aria-invalid'));
+  $('#run-select').addEventListener('change', (event) => selectRun(event.target.value));
+  $('#runs-refresh').addEventListener('click', async () => {
+    const before = state.runId;
+    await refreshRuns();
+    refreshCheckpoints();
+    if (before && before === state.runId) selectRun(before);
+  });
+  $('#table-details').addEventListener('toggle', () => { if ($('#table-details').open) renderTable(); });
+  const form = $('#job-form');
+  form.addEventListener('submit', submitJob);
+  form.addEventListener('input', (event) => {
+    const input = event.target;
+    if (input.name === 'kind' || input.name === 'lora') return syncJobKind();
+    input.dataset.dirty = '1';
+    if (input.hasAttribute('aria-invalid')) {
+      input.removeAttribute('aria-invalid');
+      $(`#e-${input.name}`).textContent = '';
+    }
+  });
+  renderPresetCards();
+}
+
+/* ================= チェックポイント ================= */
+
+const ckptKey = (c) => `${c.run_id}/${c.which}`;
+const selectedCheckpoint = () => state.checkpoints.find((c) => ckptKey(c) === $('#ckpt-select').value);
+let checkpointsKey = null;
+
+async function refreshAdapters() {
+  const select = $('#adapter-run');
+  const button = $('#merge-form button');
+  try {
+    const runs = await api('/api/lora/adapters');
+    const previous = select.value;
+    select.replaceChildren(...(runs.length ? runs.map((id) => h('option', { value: id }, id))
+      : [h('option', { value: '' }, '保存済みの LoRA なし')]));
+    if (runs.includes(previous)) select.value = previous;
+    select.disabled = !runs.length;
+  } catch {
+    select.replaceChildren(h('option', { value: '' }, '取得失敗。Run 一覧を更新してください'));
+    select.disabled = true;
+  }
+  button.disabled = select.disabled || button.hasAttribute('aria-busy');
+}
+
+async function refreshCheckpoints() {
+  refreshAdapters();
+  const [custom, hf] = await Promise.allSettled([api('/api/checkpoints'), api('/api/hf/adapters')]);
+  const list = custom.value ?? [];
+  for (const hint of $$('.hf-hint')) {
+    hint.hidden = Boolean(hf.value?.available);
+    hint.textContent = hf.status === 'rejected' ? 'HF の利用状況を取得できません。Run 一覧を更新してください。'
+      : 'HF を使うには uv run --extra hf llm studio で再起動してください。';
+  }
+  const adapters = hf.value?.available ? hf.value.adapters.map((run_id) => ({ run_id, which: 'HF' })) : [];
+  if (custom.status === 'rejected' && !adapters.length) {
+    if (checkpointsKey === null) $('#chat-error').replaceChildren(errorNotice(custom.reason));
+    return;
+  }
+  const key = JSON.stringify([list, adapters]);
+  if (key === checkpointsKey) return;
+  if (checkpointsKey === null) $('#chat-error').replaceChildren();
+  checkpointsKey = key;
+  state.checkpoints = [...list, ...adapters];
+  const sources = [...new Set(list.map((c) => c.run_id))];
+  $('#source-list').replaceChildren(...sources.map((id) => h('option', { value: id })));
+  for (const select of [$('#ckpt-select'), $('#insp-ckpt')]) {
+    const chat = select.id === 'ckpt-select';
+    const items = chat ? state.checkpoints : list;
+    const previous = select.value;
+    const options = items.map((c) => h('option', { value: ckptKey(c) },
+      c.which === 'HF' ? `${c.run_id} / HF LoRA` : `${c.run_id} / ${c.which} (step ${fmtInt(c.step)})`));
+    if (!items.length || !chat) options.unshift(h('option', { value: '' }, items.length ? '選択なし' : 'チェックポイントなし'));
+    select.replaceChildren(...options);
+    select.disabled = !items.length || (chat && Boolean(state.gen));
+    if (items.some((c) => ckptKey(c) === previous)) select.value = previous;
+    else if (chat && items.length) select.value = ckptKey(items.find((c) => c.which === 'latest') ?? items[0]);
+  }
+  syncContextLimit();
+  renderInspector();
+}
+
+/* ================= Chat & Playground ================= */
+
+const SLIDERS = [
+  { key: 'max_tokens', label: 'Max tokens', min: 1, max: 1024, step: 1, value: 128 },
+  { key: 'temperature', label: 'Temperature', min: 0.05, max: 2, step: 0.05, value: 0.8 },
+  { key: 'top_k', label: 'Top-k (0 で無効)', min: 0, max: 200, step: 1, value: 40 },
+  { key: 'top_p', label: 'Top-p', min: 0.05, max: 1, step: 0.05, value: 0.95 },
+  { key: 'repetition_penalty', label: 'Repetition penalty', min: 0.5, max: 2, step: 0.05, value: 1 },
+];
+
+const chatMode = () => selectedCheckpoint()?.which === 'HF' ? 'chat' : $('input[name="mode"]:checked').value;
+
+// 小数刻みのスライダーは 2 桁で表示する(送信値は input.value のまま)。
+const sliderText = (spec, value) => (spec.step < 1 ? Number(value).toFixed(2) : String(value));
+
+function renderSliders() {
+  $('#sliders').replaceChildren(...SLIDERS.map((spec) => {
+    const id = `s-${spec.key}`;
+    const output = h('output', { for: id }, sliderText(spec, spec.value));
+    const input = h('input', { id, type: 'range', min: spec.min, max: spec.max, step: spec.step, value: spec.value });
+    input.addEventListener('input', () => { output.textContent = sliderText(spec, input.value); });
+    return h('div', { class: 'slider' }, h('label', { for: id }, spec.label), output, input);
+  }));
+}
+
+function syncContextLimit() {
+  const input = $('#s-max_tokens');
+  const selected = selectedCheckpoint();
+  $('.topk').hidden = $('#chat-mode').hidden = selected?.which === 'HF';
+  $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
+  renderLogEmpty();
+  input.max = selected?.config?.context_len ?? 1024;
+  $('output[for="s-max_tokens"]').textContent = input.value;
+}
+
+/** 生成はチェックポイントがある時だけ、履歴の消去は消す対象がある時だけ押せる。 */
+function syncChatActions() {
+  $('#gen-send').disabled = Boolean(state.gen) || !state.checkpoints.length;
+  $('#chat-clear').disabled = !state.gen && !$('#log .turn');
+}
+
+function renderLogEmpty() {
+  syncChatActions();
+  const log = $('#log');
+  if ($('.turn', log)) return;
+  if (!state.checkpoints.length) {
+    log.replaceChildren(emptyState('チェックポイントがありません', '事前学習が最初の評価間隔に達すると、ここで生成を試せます。', {
+      commands: [CMD.data, CMD.tokenizer, CMD.pretrain],
+      actions: h('button', { type: 'button', class: 'btn btn-small', onclick: refreshCheckpoints }, icon('refresh'), '一覧を更新'),
+    }));
+    return;
+  }
+  const chat = chatMode() === 'chat';
+  const examples = chat ? ['日本の首都は？', 'Two plus two?'] : ['Once upon a time', '日本の首都は'];
+  log.replaceChildren(emptyState(
+    chat ? '質問を入力してください' : '続きを書かせる文章を入力してください',
+    chat ? 'SFT 済みのチェックポイント向けです。各質問は独立して処理され、前の会話は引き継がれません。' : null,
+    { actions: h('div', { class: 'chips' }, examples.map((text) => h('button', {
+      type: 'button',
+      class: 'btn btn-small',
+      onclick: () => {
+        $('#prompt').value = text;
+        $('#prompt').focus();
+      },
+    }, text))) },
+  ));
+}
+
+const byteTable = (() => {
+  // GPT-2 ByteLevel の文字 → バイト対応表
+  const printable = [[33, 126], [161, 172], [174, 255]].flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i));
+  const map = new Map(printable.map((b) => [String.fromCharCode(b), b]));
+  let extra = 0;
+  for (let b = 0; b < 256; b++) {
+    if (!printable.includes(b)) map.set(String.fromCharCode(256 + extra++), b);
+  }
+  return map;
+})();
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+function tokenBytes(token) {
+  const bytes = [];
+  for (const char of token) {
+    const byte = byteTable.get(char);
+    if (byte === undefined) bytes.push(...encoder.encode(char));
+    else bytes.push(byte);
+  }
+  return bytes;
+}
+
+const visibleText = (text) => text.replaceAll(' ', '·').replaceAll('\n', '↵').replaceAll('\t', '⇥').replaceAll('\r', '␍');
+
+/** トークン 1 個の表示名。文字の途中で切れている場合はバイト列を 16 進で示す。 */
+function tokenLabel(token) {
+  if (token === null || token === undefined) return '(不明)';
+  const bytes = tokenBytes(token);
+  const text = decoder.decode(new Uint8Array(bytes));
+  if (text.includes('\ufffd')) return `<${bytes.map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}>`;
+  return visibleText(text) || '(空)';
+}
+
+function renderTopK(data) {
+  const body = $('#topk-body');
+  if (!data) {
+    $('#topk-meta').textContent = '';
+    body.replaceChildren(emptyState('候補はまだありません', '生成を始めると、直近ステップの候補と確率が表示されます。'));
+    return;
+  }
+  $('#topk-meta').textContent = `ステップ ${data.step}`;
+  const rows = data.top.map((item) => {
+    const probability = item.probability ?? item.prob ?? 0;
+    const chosen = item.id === data.id;
+    const bar = h('i');
+    bar.style.transform = `scaleX(${probability})`;
+    return h('li', { class: 'prob', 'data-chosen': String(chosen), 'data-zero': String(probability === 0) },
+      h('span', { class: 'prob-token', title: `ID ${item.id}` }, tokenLabel(item.token)),
+      h('span', { class: 'prob-value' }, probability === 0 ? '除外' : `${(probability * 100).toFixed(1)}%`),
+      h('span', { class: 'prob-bar', 'aria-hidden': 'true' }, bar),
+      h('span', { class: 'prob-note' }, `ID ${item.id}${chosen ? ' / 選択されたトークン' : ''}`),
+    );
+  });
+  const foot = data.top.some((item) => item.id === data.id) ? null
+    : h('p', { class: 'topk-foot' }, `選択されたトークン (ID ${data.id})は Top-10 の外から抽選されました。`);
+  body.replaceChildren(h('ol', { class: 'prob-list' }, rows), ...(foot ? [foot] : []));
+}
+
+async function readEvents(response, onEvent) {
+  const reader = response.body.getReader();
+  const utf8 = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += utf8.decode(value, { stream: true });
+    let end;
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const lines = buffer.slice(0, end).split('\n');
+      buffer = buffer.slice(end + 2);
+      const name = lines.find((l) => l.startsWith('event:'))?.slice(6).trim() ?? 'message';
+      const data = lines.filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n');
+      if (data) onEvent(name, JSON.parse(data));
+    }
+  }
+}
+
+function setGenerating(active) {
+  $('#gen-stop').hidden = !active;
+  syncChatActions();
+  $('#ckpt-select').disabled = active || !state.checkpoints.length;
+  $('#log').setAttribute('aria-busy', String(active));
+}
+
+async function generate(event) {
+  event.preventDefault();
+  if (state.gen) return;
+  const errorBox = $('#chat-error');
+  errorBox.replaceChildren();
+  const ckpt = selectedCheckpoint();
+  if (!ckpt) {
+    errorBox.replaceChildren(notice({ title: 'チェックポイントがありません', text: '先に事前学習を実行し、一覧を更新してください。', commands: [CMD.pretrain] }));
+    refreshCheckpoints();
+    return;
+  }
+  const area = $('#prompt');
+  const prompt = area.value.toWellFormed?.() ?? area.value;
+  const chat = chatMode() === 'chat';
+  if (chat && !prompt.trim()) {
+    errorBox.replaceChildren(notice({ title: '質問が空です', text: '質問を入力してください。空のまま生成できるのは続き書きモードだけです。' }));
+    area.focus();
+    return;
+  }
+  const hf = ckpt.which === 'HF';
+  const body = { run_id: ckpt.run_id, prompt };
+  if (!hf) Object.assign(body, { which: ckpt.which, chat });
+  for (const spec of SLIDERS) body[spec.key] = Number($(`#s-${spec.key}`).value);
+
+  const controller = new AbortController();
+  const generation = ++state.generationSeq;
+  state.gen = controller;
+  if (chat) area.value = '';
+  setGenerating(true);
+  renderTopK(null);
+
+  const output = document.createTextNode('');
+  const meta = h('p', { class: 'turn-meta' }, `${ckpt.run_id} / ${ckpt.which}`);
+  const generated = h('span', { class: chat ? null : 'gen' }, output);
+  const turn = h('article', { class: `turn${chat ? ' turn-chat' : ''}`, 'data-busy': true },
+    chat ? h('p', { class: 'turn-user' }, prompt) : null,
+    meta,
+    h('p', { class: 'turn-text' }, chat ? null : prompt, generated),
+  );
+  const log = $('#log');
+  $('.empty', log)?.remove();
+  log.append(turn);
+  log.scrollTop = log.scrollHeight;
+  $('#gen-meta').textContent = 'モデルを読み込み中';
+
+  let count = 0;
+  let started = 0;
+  let finished = false;
+  let latest = null;
+  let frame = 0;
+  let outcome = '';
+  try {
+    const response = await request(hf ? '/api/hf/generate/stream' : '/api/generate/stream', { body, signal: controller.signal });
+    if (generation !== state.generationSeq) return;
+    announce('生成を開始しました');
+    await readEvents(response, (name, data) => {
+      if (generation !== state.generationSeq) return;
+      if (name === 'done') {
+        finished = true;
+        return;
+      }
+      if (name !== 'token') return;
+      started ||= performance.now();
+      if (data.id !== null) count++;
+      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      output.appendData(data.text);
+      if (follow) log.scrollTop = log.scrollHeight;
+      if (data.top.length) latest = { step: count, id: data.id, top: data.top };
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        if (generation !== state.generationSeq) return;
+        const seconds = (performance.now() - started) / 1000;
+        $('#gen-meta').textContent = `${count} tokens${count > 1 && seconds > 0 ? ` / ${fmtRate((count - 1) / seconds)} tok/s` : ''}`;
+        if (latest) renderTopK(latest);
+      });
+    });
+    if (!finished) throw new ApiError(-1, '生成の接続が途中で切れました');
+    outcome = count ? `${count} tokens` : '出力なし (最初のトークンで終了しました)';
+  } catch (error) {
+    if (generation !== state.generationSeq) return;
+    if (error.name === 'AbortError') outcome = `中断しました (${count} tokens)`;
+    else {
+      outcome = '失敗';
+      errorBox.replaceChildren(errorNotice(error));
+      if (!count && (!chat || !area.value)) {
+        turn.remove();
+        if (chat) area.value = prompt;
+        if (error.status === 422) area.focus();
+      }
+    }
+  } finally {
+    cancelAnimationFrame(frame);
+    if (generation === state.generationSeq) {
+      if (latest) renderTopK(latest);
+      delete turn.dataset.busy;
+      meta.textContent = `${ckpt.run_id} / ${ckpt.which} ・ ${outcome}`;
+      $('#gen-meta').textContent = outcome;
+      announce(`生成: ${outcome}`);
+      state.gen = null;
+      setGenerating(false);
+      renderLogEmpty();
+    }
+  }
+}
+
+function bindChat() {
+  renderSliders();
+  renderTopK(null);
+  $('#composer').addEventListener('submit', generate);
+  $('#gen-stop').addEventListener('click', () => {
+    state.gen?.abort();
+    $('#prompt').focus();
+  });
+  $('#chat-clear').addEventListener('click', () => {
+    state.generationSeq++;
+    state.gen?.abort();
+    state.gen = null;
+    setGenerating(false);
+    $('#log').replaceChildren();
+    $('#chat-error').replaceChildren();
+    $('#gen-meta').textContent = '';
+    renderTopK(null);
+    renderLogEmpty();
+    $('#prompt').focus(); // ボタンが非活性になるのでフォーカスを入力欄へ移す
+    announce('履歴を消去しました');
+  });
+  $('#prompt').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      $('#composer').requestSubmit();
+    }
+  });
+  $('#ckpt-select').addEventListener('change', syncContextLimit);
+  for (const radio of $$('input[name="mode"]')) {
+    radio.addEventListener('change', () => {
+      $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
+      $('#chat-error').replaceChildren();
+      renderLogEmpty();
+    });
+  }
+}
+
+/* ================= Tokenizer Lab ================= */
+
+const TOKEN_SAMPLES = [
+  ['日本語', '東京の歴史を、短く教えてください。'],
+  ['English', 'Once upon a time, there was a tiny robot who loved reading.'],
+  ['日英混在', 'LLM は「Transformer」で次のトークンを予測します。'],
+  ['コード', 'def add(a, b):\n    return a + b  # 2 + 3 = 5'],
+];
+const TOKEN_LIMIT = 2000;
+let tokenTimer = 0;
+let tokenRequest = null;
+
+function renderTokenStats(data) {
+  const stat = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value));
+  $('#tok-stats').replaceChildren(
+    stat('トークン数', data ? fmtInt(data.ids.length) : '未取得'),
+    stat('文字数', data ? fmtInt(data.characters) : '未取得'),
+    stat('UTF-8 バイト数', data ? fmtInt(data.bytes.length) : '未取得'),
+    stat('圧縮率 (文字 / トークン)', data ? data.compression.toFixed(2) : '未取得'),
+  );
+}
+
+/** トークン列を、UTF-8 の文字境界で区切れる最小のまとまりに分ける。 */
+function clusterTokens(tokens, inputBytes) {
+  const input = new Uint8Array(inputBytes);
+  const clusters = [];
+  let offset = 0;
+  let start = 0;
+  let members = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const bytes = tokenBytes(tokens[i]);
+    if (bytes.some((b, n) => input[offset + n] !== b)) return null;
+    offset += bytes.length;
+    members.push(i);
+    if (offset === input.length || (input[offset] & 0xc0) !== 0x80) {
+      clusters.push({ text: decoder.decode(input.subarray(start, offset)), members });
+      start = offset;
+      members = [];
+    }
+  }
+  return offset === input.length ? clusters : null;
+}
+
+function segmentNodes(text) {
+  return text.split(/([ \n\t\r])/).filter(Boolean).flatMap((part) => {
+    if (part === ' ') return [h('span', { class: 'ws' }, '·')];
+    if (part === '\n') return [h('span', { class: 'ws' }, '↵'), '\n'];
+    if (part === '\t') return [h('span', { class: 'ws' }, '⇥'), '\t'];
+    if (part === '\r') return [h('span', { class: 'ws' }, '␍')];
+    return [part];
+  });
+}
+
+function highlightCluster(index) {
+  for (const el of $$('#panel-tokenizer .is-active')) el.classList.remove('is-active');
+  if (index === undefined) return;
+  for (const el of $$(`#panel-tokenizer [data-cluster="${index}"]`)) el.classList.add('is-active');
+}
+
+function renderTokens(data) {
+  const clusters = clusterTokens(data.tokens, data.bytes)
+    ?? data.tokens.map((token, i) => ({ text: decoder.decode(new Uint8Array(tokenBytes(token))), members: [i] }));
+  const segments = [];
+  const chips = [];
+  let split = false;
+  for (let c = 0; c < clusters.length && chips.length < TOKEN_LIMIT; c++) {
+    const { text, members } = clusters[c];
+    const color = String(c % 5);
+    const ids = members.map((i) => data.ids[i]).join(', ');
+    split ||= members.length > 1;
+    segments.push(h('span', {
+      class: 'seg',
+      'data-color': color,
+      'data-cluster': c,
+      'data-split': members.length > 1,
+      title: `ID ${ids}`,
+    }, segmentNodes(text), members.length > 1 ? h('sup', null, String(members.length)) : null));
+    for (const i of members) {
+      chips.push(h('button', {
+        type: 'button',
+        class: 'tid',
+        tabindex: chips.length ? '-1' : '0',
+        'data-color': color,
+        'data-cluster': c,
+        'aria-label': `${chips.length + 1} 番目のトークン ${tokenLabel(data.tokens[i])}、ID ${data.ids[i]}`,
+      }, h('span', null, tokenLabel(data.tokens[i])), h('small', null, String(data.ids[i]))));
+    }
+  }
+  const omitted = data.ids.length - chips.length;
+  $('#tok-view').replaceChildren(
+    ...segments,
+    ...(omitted > 0 ? [h('p', { class: 'tok-note' }, `表示を軽くするため、残り ${fmtInt(omitted)} トークンは省略しています。`)] : []),
+    ...(split ? [h('p', { class: 'tok-note' }, '破線の下線は、複数のトークンが 1 文字を分け合っている箇所です。右肩の数字はトークン数です。')] : []),
+  );
+  $('#tok-ids').replaceChildren(...chips);
+}
+
+async function inspect() {
+  tokenRequest?.abort();
+  const raw = $('#tok-text').value;
+  const text = raw.toWellFormed?.() ?? raw;
+  const message = $('#tok-message');
+  const result = $('#tok-result');
+  if (!text) {
+    renderTokenStats({ ids: [], characters: 0, bytes: [], compression: 0 });
+    result.hidden = true;
+    message.replaceChildren(emptyState('テキストが空です', 'テキストを入力するか、サンプルを選ぶと分割結果が表示されます。'));
+    return;
+  }
+  const controller = new AbortController();
+  tokenRequest = controller;
+  try {
+    const data = await api('/api/tokenizer/inspect', { body: { text }, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    message.replaceChildren();
+    renderTokenStats(data);
+    renderTokens(data);
+    result.hidden = false;
+  } catch (error) {
+    if (error.name === 'AbortError' || controller.signal.aborted) return;
+    renderTokenStats(null);
+    result.hidden = true;
+    message.replaceChildren(errorNotice(error, {
+      error: error.status !== 404,
+      actions: h('button', { type: 'button', class: 'btn btn-small', onclick: inspect }, icon('refresh'), '再試行'),
+    }));
+  }
+}
+
+function bindTokenizer() {
+  const area = $('#tok-text');
+  area.addEventListener('input', () => {
+    clearTimeout(tokenTimer);
+    tokenTimer = setTimeout(inspect, 180);
+  });
+  $('#tok-samples').replaceChildren(...TOKEN_SAMPLES.map(([label, text]) => h('button', {
+    type: 'button',
+    class: 'btn btn-small',
+    onclick: () => {
+      area.value = text;
+      inspect();
+    },
+  }, label)));
+
+  const ids = $('#tok-ids');
+  const activate = (event) => {
+    const el = event.target.closest('[data-cluster]');
+    highlightCluster(el?.dataset.cluster);
+  };
+  for (const root of [ids, $('#tok-view')]) {
+    root.addEventListener('pointerover', activate);
+    root.addEventListener('pointerleave', () => highlightCluster());
+  }
+  ids.addEventListener('focusin', activate);
+  ids.addEventListener('focusout', () => highlightCluster());
+  ids.addEventListener('click', (event) => {
+    const chip = event.target.closest('.tid');
+    if (!chip) return;
+    highlightCluster(chip.dataset.cluster);
+    $(`#tok-view [data-cluster="${chip.dataset.cluster}"]`)?.scrollIntoView({ block: 'nearest' });
+  });
+  ids.addEventListener('keydown', (event) => {
+    const chips = $$('.tid', ids);
+    const index = chips.indexOf(document.activeElement);
+    const next = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1, ArrowUp: index - 1, Home: 0, End: chips.length - 1 }[event.key];
+    if (index < 0 || next === undefined) return;
+    event.preventDefault();
+    const target = chips[Math.min(chips.length - 1, Math.max(0, next))];
+    chips[index].tabIndex = -1;
+    target.tabIndex = 0;
+    target.focus();
+  });
+  inspect();
+}
+
+/* ================= Model Inspector ================= */
+
+const presetConfig = (name) => state.env?.presets?.[name] ?? FALLBACK_PRESETS[name];
+
+/** model.py の重み構成に基づくパラメータ数。重み共有時は出力層を二重に数えない。 */
+function breakdown(c) {
+  const headDim = Math.floor(c.d_model / c.n_heads);
+  const kvWidth = c.n_kv_heads * headDim;
+  const hidden = 64 * Math.floor((8 * c.d_model + 191) / 192);
+  const embedding = c.vocab_size * c.d_model;
+  const head = c.tie_weights ? 0 : embedding;
+  const attention = c.n_layers * (c.d_model * (c.d_model + 2 * kvWidth) + c.d_model * c.d_model);
+  const feedforward = c.n_layers * 3 * c.d_model * hidden;
+  const norm = (2 * c.n_layers + 1) * c.d_model;
+  const total = embedding + head + attention + feedforward + norm;
+  return {
+    headDim,
+    hidden,
+    embedding,
+    head,
+    attention,
+    feedforward,
+    norm,
+    total,
+    trainBytes: total * 16,
+    weightBytes: total * 4,
+    kvBytes: 4 * c.context_len * c.n_layers * c.n_kv_heads * headDim,
+  };
+}
+
+function inspectorSelection() {
+  const key = $('#insp-ckpt').value;
+  const ckpt = state.checkpoints.find((c) => ckptKey(c) === key);
+  if (ckpt) return { name: key, preset: null, config: ckpt.config };
+  if (!$('#panel-inspector input[name="model"]:checked')) $('#panel-inspector input[name="model"][value="nano"]').checked = true;
+  const preset = $('#panel-inspector input[name="model"]:checked').value;
+  const input = $('#insp-vocab');
+  const raw = input.value.trim();
+  const vocab = /^(\d+|\d{1,3}(,\d{3})+)$/.test(raw) ? Number(raw.replaceAll(',', '')) : NaN;
+  const valid = Number.isSafeInteger(vocab) && vocab >= 1;
+  input.setAttribute('aria-invalid', String(!valid));
+  return { name: preset, preset, config: { ...presetConfig(preset), ...(valid ? { vocab_size: vocab } : {}) } };
+}
+
+function meter(label, value, total, text) {
+  const ratio = value / total;
+  const bar = h('i');
+  bar.style.transform = `scaleX(${Math.min(1, ratio)})`;
+  return h('div', { class: 'meter', 'data-over': String(ratio > 1), 'data-zero': value === 0 ? 'true' : null },
+    h('div', { class: 'meter-head' }, h('span', null, label), h('span', null, `${text} (${fmtPercent(ratio)})${ratio > 1 ? ' 容量超過' : ''}`)),
+    h('div', { class: 'meter-track', 'aria-hidden': 'true' }, bar),
+  );
+}
+
+/** テンソル形状の表記。数値は他の表示と同じ桁区切りにする。 */
+const shape = (...dims) => `[${dims.map((d) => (typeof d === 'number' ? fmtInt(d) : d)).join(', ')}]`;
+
+/* ---------- アーキテクチャ図 ---------- */
+
+function renderArch(c, p) {
+  const io = shape('B', 'T', c.d_model);
+  const focused = document.activeElement?.closest?.('#arch [data-key]')?.dataset.key;
+
+  const node = (id, key, title, detail, extra) => h('button', {
+    type: 'button',
+    class: extra ? 'node node-merge' : 'node',
+    'data-node': id,
+    'data-key': key,
+    'aria-pressed': String(state.node === id),
+    'aria-controls': 'node-detail',
+    onclick: () => selectNode(id, key),
+  }, h('b', null, title), h('small', null, detail), extra);
+  const wire = (text) => h('div', { class: text ? 'wire wire-shape' : 'wire' }, text ? h('code', { class: 'shape' }, text) : null);
+  const endpoint = (label, dims) => h('p', { class: 'endpoint' }, h('span', null, label), h('code', null, dims));
+
+  // 残差 1 組: 分岐 → RMSNorm → サブレイヤー → 合流 (+)。右側の線が x のバイパス。
+  const unit = (side, sublayer, subId, subTitle, subDetail) => h('div', { class: 'res-unit' },
+    h('div', { class: 'res-body' },
+      h('div', { class: 'tap' }, h('span', null, 'x を分岐')),
+      node('norm', `norm-${side}`, 'Pre-RMSNorm', `${sublayer} の前、幅 ${fmtInt(c.d_model)}`),
+      wire(),
+      node(subId, subId, subTitle, subDetail),
+      wire(`Δ ${io}`),
+    ),
+    h('div', { class: 'merge' },
+      node('residual', `residual-${side}`, `残差接続 (${sublayer} 側)`, `x + ${sublayer}(RMSNorm(x))`,
+        h('span', { class: 'plus', 'aria-hidden': 'true' }, icon('plus'))),
+      h('span', { class: 'elbow', 'aria-hidden': 'true' }),
+    ),
+  );
+
+  $('#arch').replaceChildren(
+    h('ul', { class: 'dims', 'aria-label': '形状の記号' },
+      h('li', null, 'B = バッチ数'),
+      h('li', null, `T = 系列長 (最大 ${fmtInt(c.context_len)})`),
+      h('li', null, `d = ${fmtInt(c.d_model)}`),
+      h('li', null, `V = ${fmtInt(c.vocab_size)}`),
+    ),
+    h('div', { class: 'arch' },
+      endpoint('入力トークン ID', shape('B', 'T')),
+      wire(),
+      node('embed', 'embed', 'Token Embedding', `${fmtInt(c.vocab_size)} × ${fmtInt(c.d_model)}`),
+      wire(io),
+      h('div', { class: 'repeat' },
+        h('p', null, `Transformer Block × ${fmtInt(c.n_layers)}`),
+        unit('attn', 'Attention', 'attn', 'GQA Self-Attention + RoPE',
+          `Q ${fmtInt(c.n_heads)} / KV ${fmtInt(c.n_kv_heads)} ヘッド、head_dim ${fmtInt(p.headDim)}、θ\u00A0${fmtInt(c.rope_theta)}`),
+        wire(io),
+        unit('ff', 'SwiGLU', 'ffn', 'SwiGLU Feed-Forward',
+          `${fmtInt(c.d_model)} → ${fmtInt(p.hidden)} → ${fmtInt(c.d_model)}`),
+      ),
+      wire(io),
+      node('final_norm', 'final_norm', 'Final RMSNorm', `出力前の正規化、幅 ${fmtInt(c.d_model)}`),
+      wire(io),
+      node('head', 'head', 'LM Head', c.tie_weights ? `Embedding と重み共有、context ${fmtInt(c.context_len)}` : `独立した重み、context ${fmtInt(c.context_len)}`),
+      wire(),
+      endpoint('次トークン logits', shape('B', 'T', c.vocab_size)),
+    ),
+  );
+  if (focused) $(`#arch [data-key="${focused}"]`)?.focus({ preventScroll: true });
+}
+
+/* ---------- 層の解説 (内容は model.py の実装に対応) ---------- */
+
+/** GQA の共有関係。大きな構成では先頭だけを描き、残りは数で示す。 */
+function gqaFigure(c, p) {
+  const ratio = c.n_heads / c.n_kv_heads;
+  const groups = Math.min(c.n_kv_heads, 8);
+  const perGroup = Math.min(ratio, 8);
+  const mhaBytes = p.kvBytes * ratio;
+  return h('div', null,
+    h('ul', { class: 'gqa', 'aria-label': `K/V ヘッド 1 本を Q ヘッド ${ratio} 本が共有` },
+      Array.from({ length: groups }, (_, g) => h('li', null,
+        h('span', { class: 'gqa-kv' }, `KV ${g + 1}`),
+        h('span', { class: 'gqa-q' },
+          Array.from({ length: perGroup }, (__, i) => h('span', null, `Q${g * ratio + i + 1}`)),
+          ratio > perGroup ? h('span', null, `ほか ${fmtInt(ratio - perGroup)}`) : null,
+        ),
+      )),
+    ),
+    c.n_kv_heads > groups ? h('p', { class: 'detail-note' }, `ほか ${fmtInt(c.n_kv_heads - groups)} グループ`) : null,
+    h('p', { class: 'detail-note' }, `KV キャッシュ / 1 系列 (BF16、${fmtInt(c.context_len)} トークン分)`),
+    meter(`この構成 (KV ${fmtInt(c.n_kv_heads)} ヘッド)`, p.kvBytes, mhaBytes, fmtBytes(p.kvBytes)),
+    meter(`MHA の場合 (KV ${fmtInt(c.n_heads)} ヘッド)`, mhaBytes, mhaBytes, fmtBytes(mhaBytes)),
+    h('p', { class: 'detail-note' }, ratio > 1 ? `削減率 ${fmtPercent(1 - 1 / ratio)}` : '削減はありません'),
+  );
+}
+
+function swigluFigure(c, p) {
+  const box = (title, detail) => h('span', { class: 'flow-box' }, h('b', null, title), h('small', null, detail));
+  const down = () => h('span', { class: 'flow-arrow', 'aria-hidden': 'true' }, icon('down'));
+  const up = `${fmtInt(c.d_model)} → ${fmtInt(p.hidden)}`;
+  return h('div', { class: 'flow' },
+    box('x', `${fmtInt(c.d_model)} 次元`),
+    down(),
+    h('div', { class: 'flow-lanes' },
+      h('div', null, box('W_gate', up), down(), box('SiLU', 'ゲートの開き具合')),
+      h('div', null, box('W_up', up), down(), box('そのまま', '通したい値')),
+    ),
+    down(),
+    box('⊙ 要素ごとの積', `${fmtInt(p.hidden)} 次元`),
+    down(),
+    box('W_down', `${fmtInt(p.hidden)} → ${fmtInt(c.d_model)}`),
+  );
+}
+
+const NODE_INFO = {
+  embed: (c, p) => ({
+    title: 'Token Embedding',
+    impl: 'model.py / Transformer.embed',
+    what: `トークン ID を行番号として、${fmtInt(c.vocab_size)} 行の学習可能な表から ${fmtInt(c.d_model)} 次元のベクトルを 1 本ずつ取り出します。`,
+    shapes: [['入力 ids', shape('B', 'T')], ['重み E', shape(c.vocab_size, c.d_model)], ['出力 x', shape('B', 'T', c.d_model)]],
+    formulas: ['x = E[ids]', `E ∈ ℝ^(${fmtInt(c.vocab_size)} × ${fmtInt(c.d_model)})、初期値は N(0, 0.02²)`],
+    why: [
+      'ID の大小には意味がないため、そのままでは計算に使えません。学習されるベクトルに置き換えることで、使われ方の似たトークンを近い向きに配置できるようになります。',
+      '位置の情報はここでは足しません。Attention の中で、RoPE が Q と K を回転させて与えます。',
+      c.tie_weights ? 'この表 E は LM Head の重みとしても使います (Weight Tying)。' : 'このモデルは LM Head と重みを共有しません。',
+    ],
+    params: [['合計 (V × d)', p.embedding]],
+    note: `FP32 の重みで ${fmtBytes(p.embedding * 4)} です。`,
+  }),
+
+  norm: (c) => ({
+    title: 'Pre-RMSNorm',
+    impl: 'model.py / RMSNorm (Block.before_attn, Block.before_ff)',
+    what: 'Attention と SwiGLU の直前で、各トークンのベクトルを二乗平均平方根 (RMS) が約 1 になるように揃え、次元ごとの学習重み w を掛けます。',
+    shapes: [['入力 x', shape('B', 'T', c.d_model)], ['トークンごとの RMS', shape('B', 'T', 1)], ['重み w', shape(c.d_model)], ['出力', shape('B', 'T', c.d_model)]],
+    formulas: ['RMSNorm(x) = x / √(mean(x²) + 1e-6) ⊙ w', `mean は最後の次元 (${fmtInt(c.d_model)} 個) について計算`],
+    figure: ['数値例 (2 次元、w = 1)', h('div', { class: 'equations' },
+      h('code', null, 'x = [3, −4]'),
+      h('code', null, 'RMS = √((9 + 16) / 2) ≈ 3.54'),
+      h('code', null, 'x / RMS ≈ [0.85, −1.13]'),
+    )],
+    why: [
+      'LayerNorm から平均の引き算とバイアスを省いた形で、計算とパラメータが少なく済みます。',
+      'サブレイヤーの手前に置く Pre-Norm 配置では、残差の本流が正規化を通らずに先へ進めます。深く積んでも勾配が届きやすく、学習が安定します。',
+      'BF16 学習でも精度が落ちにくいように、RMS は FP32 で計算し、出力を元の型に戻します。',
+    ],
+    params: [['1 層あたり (2 × d)', 2 * c.d_model], [`全 ${fmtInt(c.n_layers)} 層合計`, 2 * c.d_model * c.n_layers]],
+    note: `出力前の Final RMSNorm (${fmtInt(c.d_model)} 個) は、この合計に含みません。`,
+  }),
+
+  attn: (c, p) => {
+    const d = c.d_model;
+    const kvWidth = c.n_kv_heads * p.headDim;
+    const ratio = c.n_heads / c.n_kv_heads;
+    const qkv = d * (d + 2 * kvWidth);
+    const slowest = 2 * Math.PI * c.rope_theta ** ((p.headDim - 2) / p.headDim);
+    return {
+      title: 'GQA Self-Attention + RoPE',
+      impl: 'model.py / Attention, rotate()',
+      what: `各位置が、自分とそれより前のトークンを参照して情報を集めます。${fmtInt(c.n_heads)} 本の Q ヘッドが ${fmtInt(c.n_kv_heads)} 本の K/V ヘッドを分け合います。`,
+      shapes: [
+        ['入力 x', shape('B', 'T', d)],
+        ['qkv 射影', shape('B', 'T', d + 2 * kvWidth)],
+        ['Q', shape('B', c.n_heads, 'T', p.headDim)],
+        ['K / V', shape('B', c.n_kv_heads, 'T', p.headDim)],
+        ['注意の重み (概念上)', shape('B', c.n_heads, 'T', 'T')],
+        ['出力', shape('B', 'T', d)],
+      ],
+      formulas: [
+        '[Q, K, V] = x W_qkv',
+        `Attention(Q, K, V) = softmax(RoPE(Q) RoPE(K)^T / √${fmtInt(p.headDim)} + Mask) V`,
+        'y = Concat(各ヘッドの出力) W_out',
+        `θᵢ = ${fmtInt(c.rope_theta)}^(−2i / ${fmtInt(p.headDim)})、i = 0 … ${fmtInt(p.headDim / 2 - 1)}`,
+        '位置 m の回転: (aᵢ, bᵢ) → (aᵢ cos mθᵢ − bᵢ sin mθᵢ, bᵢ cos mθᵢ + aᵢ sin mθᵢ)',
+        'a と b はヘッドベクトルの前半と後半',
+        'Mask: 未来の位置は −∞、それ以外は 0 (因果マスク)',
+      ],
+      figure: ['ヘッド共有と KV キャッシュ', gqaFigure(c, p)],
+      why: [
+        ratio > 1
+          ? `Q ${fmtInt(c.n_heads)} ヘッドに対し KV を ${fmtInt(c.n_kv_heads)} ヘッドで共有 (${fmtInt(ratio)}:1) することで、推論時の KV キャッシュを 1/${fmtInt(ratio)} に削減します。Q は減らさないので、問いかけの種類は保てます。`
+          : `Q と KV が同じ ${fmtInt(c.n_heads)} ヘッドの Multi-Head Attention です。KV キャッシュの削減はありません。`,
+        `RoPE は位置を回転角として与えます。Q と K の内積が 2 つの位置の差で決まる形になり、位置用の学習パラメータも不要です。最も速い組は約 6.3 トークン、最も遅い組は約 ${fmtInt(Math.round(slowest))} トークンで 1 周します。`,
+        `√${fmtInt(p.headDim)} で割って内積の大きさを抑え、softmax が 1 点に偏って勾配が消えるのを防ぎます。`,
+        'PyTorch の scaled_dot_product_attention (SDPA) を使います。逐次生成では、回転後の K と V をキャッシュして再利用します。',
+      ],
+      params: [['1 層あたり', qkv + d * d], [`全 ${fmtInt(c.n_layers)} 層合計`, p.attention]],
+      note: `1 層の内訳: qkv = d × (d + 2 × ${fmtInt(kvWidth)}) = ${fmtInt(qkv)}、out = d × d = ${fmtInt(d * d)}`,
+    };
+  },
+
+  residual: (c) => ({
+    title: '残差接続 (Residual Stream)',
+    impl: 'model.py / Block.forward',
+    what: 'サブレイヤーの出力を入力に足し戻します。各層は x を作り直すのではなく、差分 Δ を書き加えます。',
+    shapes: [['本流 x', shape('B', 'T', c.d_model)], ['差分 Δ', shape('B', 'T', c.d_model)], ['和 x + Δ', shape('B', 'T', c.d_model)]],
+    formulas: ['x ← x + Attention(RMSNorm(x))', 'x ← x + SwiGLU(RMSNorm(x))', '∂(x + f(x)) / ∂x = I + ∂f/∂x'],
+    why: [
+      `微分に恒等行列 I が残るため、勾配は ${fmtInt(c.n_layers)} 層 (合流点 ${fmtInt(2 * c.n_layers)} か所) を減衰しにくい経路で入力側まで戻れます。これが「勾配の高速道路」です。`,
+      '埋め込みから出力まで 1 本の流れを全層で共有するので、前の層が書いた情報を後ろの層がそのまま読めます。',
+      `足し算には同じ形状が必要です。そのため、どのサブレイヤーも出力を ${fmtInt(c.d_model)} 次元に揃えます。`,
+    ],
+    params: [['学習パラメータ (加算のみ)', 0]],
+  }),
+
+  ffn: (c, p) => ({
+    title: 'SwiGLU Feed-Forward',
+    impl: 'model.py / SwiGLU',
+    what: `位置ごとに独立して ${fmtInt(c.d_model)} 次元から ${fmtInt(p.hidden)} 次元へ広げ、ゲートで通す量を調整してから元の幅に戻します。トークン間の情報は混ぜません。`,
+    shapes: [
+      ['入力 x', shape('B', 'T', c.d_model)],
+      ['up の出力', shape('B', 'T', 2 * p.hidden)],
+      ['gate と value (各)', shape('B', 'T', p.hidden)],
+      ['出力', shape('B', 'T', c.d_model)],
+    ],
+    formulas: [
+      'FFN(x) = (SiLU(x W_gate) ⊙ (x W_up)) W_down',
+      'SiLU(z) = z · sigmoid(z)',
+      `hidden = 64 × ⌈8d / 192⌉ = 64 × ⌈${fmtInt(8 * c.d_model)} / 192⌉ = ${fmtInt(p.hidden)}`,
+    ],
+    figure: ['3 つの行列の流れ', swigluFigure(c, p)],
+    why: [
+      '片方の射影をゲートにして、もう片方の値を要素ごとに調整します。同程度の重み数の単純な FFN より性能が出やすく、多くのモダン LLM が採用しています。',
+      '中間幅を約 8d/3 にすると、3 行列の重み数 (約 8d²) が、幅 4d の 2 行列 FFN とほぼ同じになります。',
+      '中間幅は 64 の倍数に切り上げ、GPU の行列演算で扱いやすい寸法に揃えます。',
+      '実装では W_gate と W_up を 1 つの Linear (up) にまとめ、出力を前半と後半に分けます。',
+    ],
+    params: [['1 層あたり (3 × d × hidden)', 3 * c.d_model * p.hidden], [`全 ${fmtInt(c.n_layers)} 層合計`, p.feedforward]],
+    note: `W_gate、W_up、W_down はそれぞれ ${fmtInt(c.d_model * p.hidden)} 個です。`,
+  }),
+
+  final_norm: (c) => ({
+    title: 'Final RMSNorm',
+    impl: 'model.py / Transformer.norm',
+    what: '最後の Block を出た本流を、出力射影に渡す前に 1 回だけ正規化します。',
+    shapes: [['入力 x', shape('B', 'T', c.d_model)], ['重み w', shape(c.d_model)], ['出力 h', shape('B', 'T', c.d_model)]],
+    formulas: ['h = x / √(mean(x²) + 1e-6) ⊙ w'],
+    why: [
+      `Pre-Norm の本流は正規化されないまま ${fmtInt(c.n_layers)} 層分の差分を足し込むため、出口では値の大きさが揃っていません。`,
+      'ここで揃えることで logits のスケールが安定し、softmax が極端に偏るのを抑えます。',
+    ],
+    params: [['合計 (d)', c.d_model]],
+  }),
+
+  head: (c, p) => {
+    const matrix = c.vocab_size * c.d_model;
+    return {
+      title: 'LM Head',
+      impl: 'model.py / Transformer.head (tie_weights)',
+      what: `各位置の ${fmtInt(c.d_model)} 次元ベクトルを、語彙 ${fmtInt(c.vocab_size)} 個それぞれのスコア (logits) に変換します。`,
+      shapes: [['入力 h', shape('B', 'T', c.d_model)], ['重み W_head', shape(c.vocab_size, c.d_model)], ['logits', shape('B', 'T', c.vocab_size)]],
+      formulas: [
+        c.tie_weights ? 'logits = h E^T (W_head = E)' : 'logits = h W_head^T',
+        'P(次トークン) = softmax(logits[:, −1, :])',
+      ],
+      figure: ['重みの持ち方', h('div', { class: 'tie' },
+        h('span', { class: 'flow-box' }, h('b', null, 'Embedding E'), h('small', null, 'ID → ベクトル')),
+        h('span', { class: 'tie-link' }, c.tie_weights ? '同じ行列' : '別の行列'),
+        h('span', { class: 'flow-box' }, h('b', null, 'W_head'), h('small', null, 'ベクトル → スコア')),
+      )],
+      why: c.tie_weights
+        ? [
+          'Weight Tying は、入力の埋め込み表 E を出力にも使う構成です。各 logit は、h とそのトークンの埋め込みとの内積になります。',
+          `出力専用の行列を持たないので、パラメータを ${fmtInt(matrix)} 個節約できます。`,
+        ]
+        : [
+          '出力専用の行列を持つので、入力と出力で別々の表現を学べます。',
+          `その代わり、共有する構成よりパラメータが ${fmtInt(matrix)} 個多くなります。`,
+        ],
+      params: c.tie_weights ? [['追加分 (Embedding を共有)', p.head]] : [['合計 (V × d)', p.head]],
+      note: c.tie_weights
+        ? `節約量: ${fmtInt(matrix)} 個 (FP32 で ${fmtBytes(matrix * 4)})。共有しない場合の合計 ${fmtInt(p.total + matrix)} 個の ${fmtPercent(matrix / (p.total + matrix))} にあたります。`
+        : null,
+    };
+  },
+};
+
+function renderDetail() {
+  const { c, p } = state.insp;
+  const info = NODE_INFO[state.node](c, p);
+  const section = (title, ...body) => h('div', { class: 'detail-section' }, h('h3', null, title), ...body);
+  const body = h('div', { class: 'detail-body' },
+    h('h2', null, info.title),
+    h('p', { class: 'impl' }, h('span', null, '対応実装'), h('code', null, info.impl)),
+    section('何をしているか', h('p', null, info.what)),
+    section('入出力テンソル形状', h('dl', { class: 'shapes' },
+      info.shapes.map(([label, value]) => h('div', null, h('dt', null, label), h('dd', null, h('code', null, value)))))),
+    section('計算式', h('div', { class: 'equations' }, info.formulas.map((line) => h('code', null, line)))),
+    info.figure ? section(...info.figure) : null,
+    section('なぜこの設計か', h('ul', { class: 'reasons' }, info.why.map((text) => h('li', null, text)))),
+    section('パラメータ数と全体比',
+      info.params.map(([label, count]) => meter(label, count, p.total, `${fmtInt(count)} 個`)),
+      h('p', { class: 'detail-note' }, `全体比はモデル合計 ${fmtInt(p.total)} 個に対する割合です。`),
+      info.note ? h('p', { class: 'detail-note' }, info.note) : null,
+    ),
+  );
+  $('#arch-jump-name').textContent = info.title;
+  // 内容が同じ再描画では差し替えず、読み上げの繰り返しを避ける。
+  const box = $('#node-detail');
+  if (box.textContent !== body.textContent) box.replaceChildren(body);
+}
+
+/** 図は作り直さずに選択状態だけを更新し、キーボードフォーカスを保つ。 */
+function selectNode(id, key) {
+  state.node = id;
+  state.nodeKey = key;
+  for (const button of $$('#arch [data-node]')) button.setAttribute('aria-pressed', String(button.dataset.node === id));
+  renderDetail();
+  $('#detail-panel').scrollTop = 0;
+}
+
+function renderInspector() {
+  const { name, preset, config: c } = inspectorSelection();
+  const vocab = $('#insp-vocab');
+  vocab.disabled = !preset;
+  if (!preset) vocab.value = fmtInt(c.vocab_size);
+  const p = breakdown(c);
+  $('#arch-title').textContent = `アーキテクチャ: ${name}`;
+  state.insp = { c, p };
+  renderArch(c, p);
+  renderDetail();
+
+  $('#params').replaceChildren(
+    h('p', { class: 'total' }, fmtCount(p.total), h('small', null, `${fmtInt(p.total)} 個`)),
+    meter('Embedding', p.embedding, p.total, fmtCount(p.embedding)),
+    meter('Attention', p.attention, p.total, fmtCount(p.attention)),
+    meter('Feed-Forward', p.feedforward, p.total, fmtCount(p.feedforward)),
+    meter('RMSNorm', p.norm, p.total, fmtCount(p.norm)),
+    c.tie_weights ? '' : meter('LM Head', p.head, p.total, fmtCount(p.head)),
+    h('div', { class: 'formula' },
+      h('p', null, `Embedding = vocab × d${c.tie_weights ? ' (出力層と共有)' : ''}`),
+      h('p', null, 'Attention = L × (d × (d + 2 × KV × head_dim) + d × d)'),
+      h('p', null, 'Feed-Forward = L × 3 × d × hidden'),
+      h('p', null, 'RMSNorm = (2 × L + 1) × d'),
+    ),
+  );
+
+  const total = state.env?.vram ?? FALLBACK_VRAM;
+  const inference = p.weightBytes + p.kvBytes;
+  $('#vram-est').replaceChildren(
+    h('p', { class: 'hint' }, state.env?.vram ? `この GPU の ${fmtBytes(total)} に対する割合` : `GPU を検出できないため ${fmtBytes(total)} を基準にした割合`),
+    meter('学習時 (重み + 勾配 + Adam)', p.trainBytes, total, fmtBytes(p.trainBytes)),
+    meter('推論時 (FP32 重み + BF16 KV)', inference, total, fmtBytes(inference)),
+    meter('うち KV キャッシュ / 1 系列', p.kvBytes, total, fmtBytes(p.kvBytes)),
+    h('p', { class: 'formula' }, '活性値と一時領域を含まない下限の見積もりです。'),
+  );
+
+  const columns = [['モデル'], ['パラメータ'], ['学習時'], ['推論時'], ['context', true], ['d_model', true], ['層', true]];
+  $('#compare').replaceChildren(h('table', { class: 'compare-table' },
+    h('thead', null, h('tr', null, columns.map(([label, wide]) => h('th', { scope: 'col', class: wide ? 'wide-only' : null }, label)))),
+    h('tbody', null, Object.keys(FALLBACK_PRESETS).map((key) => {
+      const config = { ...presetConfig(key), vocab_size: preset ? c.vocab_size : presetConfig(key).vocab_size };
+      const q = breakdown(config);
+      return h('tr', { 'data-current': String(key === preset) },
+        h('td', null, h('button', {
+          type: 'button',
+          class: 'btn btn-small',
+          'aria-pressed': String(key === preset),
+          onclick: () => choosePreset(key),
+        }, key)),
+        h('td', null, fmtCount(q.total)),
+        h('td', null, fmtBytes(q.trainBytes)),
+        h('td', null, fmtBytes(q.weightBytes + q.kvBytes)),
+        h('td', { class: 'wide-only' }, fmtInt(config.context_len)),
+        h('td', { class: 'wide-only' }, fmtInt(config.d_model)),
+        h('td', { class: 'wide-only' }, fmtInt(config.n_layers)),
+      );
+    })),
+  ));
+}
+
+function choosePreset(name) {
+  $(`#panel-inspector input[name="model"][value="${name}"]`).checked = true;
+  $('#insp-ckpt').value = '';
+  if (!$('#insp-vocab').value || $('#insp-vocab').disabled) $('#insp-vocab').value = fmtInt(8192);
+  renderInspector();
+  $(`#compare tr[data-current="true"] button`)?.focus({ preventScroll: true });
+}
+
+function bindInspector() {
+  // 1 カラム表示では解説が図の下に来るので、相互に移動できるようにする。
+  // 下部固定バーの背景用ラッパー (表示の切り替えは CSS)。
+  const jump = $('#arch-jump');
+  const jumpBar = h('div', { class: 'arch-jump-bar' });
+  jump.replaceWith(jumpBar);
+  jumpBar.append(jump);
+  jump.addEventListener('click', () => {
+    const panel = $('#detail-panel');
+    panel.scrollIntoView({ block: 'start' });
+    panel.focus({ preventScroll: true });
+  });
+  $('#detail-back').addEventListener('click', () => {
+    const button = $(`#arch [data-key="${state.nodeKey}"]`);
+    button.scrollIntoView({ block: 'center' });
+    button.focus({ preventScroll: true });
+  });
+  for (const radio of $$('#panel-inspector input[name="model"]')) {
+    radio.addEventListener('change', () => {
+      $('#insp-ckpt').value = '';
+      if ($('#insp-vocab').disabled) $('#insp-vocab').value = fmtInt(8192);
+      renderInspector();
+    });
+  }
+  $('#insp-ckpt').addEventListener('change', () => {
+    const fromCheckpoint = Boolean($('#insp-ckpt').value);
+    for (const radio of $$('#panel-inspector input[name="model"]')) radio.checked = false;
+    if (!fromCheckpoint) {
+      $('#panel-inspector input[name="model"][value="nano"]').checked = true;
+      $('#insp-vocab').value = fmtInt(8192);
+    }
+    renderInspector();
+  });
+  $('#insp-vocab').addEventListener('input', renderInspector);
+  // 入力中はカーソルを動かさず、確定時にだけカンマ区切りへ整える。
+  $('#insp-vocab').addEventListener('change', ({ target }) => {
+    if (target.getAttribute('aria-invalid') !== 'true') target.value = fmtInt(Number(target.value.trim().replaceAll(',', '')));
+  });
+  renderInspector();
+}
+
+/* ================= 起動 ================= */
+
+/** Escape: 生成中なら中断、そうでなければ表示中のタブの入力や通知を消す。学習は停止しない。 */
+function handleEscape(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (state.gen) {
+    event.preventDefault();
+    state.gen.abort();
+    return;
+  }
+  const tab = currentTab();
+  const clear = (area) => {
+    if (!area.value) return false;
+    area.focus();
+    area.select();
+    // execCommand なら Ctrl+Z で元に戻せる。使えない環境では値を直接消す。
+    if (!document.execCommand?.('delete')) area.value = '';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    announce('入力をクリアしました。Ctrl と Z で元に戻せます');
+    return true;
+  };
+  if (tab === 'chat') {
+    $('#chat-error').replaceChildren();
+    if (clear($('#prompt'))) event.preventDefault();
+  } else if (tab === 'tokenizer') {
+    if (clear($('#tok-text'))) event.preventDefault();
+  } else if (tab === 'training') {
+    clearFormErrors();
+    if (state.job && state.job.status !== 'running') dismissJob();
+  }
+}
+
+function init() {
+  applyTheme(document.documentElement.dataset.theme);
+  $('#theme-toggle').addEventListener('click', () => {
+    const theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    applyTheme(theme);
+    store.set('slm-theme', theme);
+  });
+  bindTabs();
+  const initial = location.hash.slice(1);
+  selectTab(TABS.includes(initial) ? initial : 'training');
+  bindTraining();
+  bindChat();
+  bindTokenizer();
+  bindInspector();
+  document.addEventListener('keydown', handleEscape);
+
+  try {
+    const saved = JSON.parse(store.get('slm-job'));
+    if (saved?.job_id) state.job = { ...saved, stopping: false, attached: false };
+  } catch { /* 壊れた保存値は無視する */ }
+
+  loadEnv();
+  refreshRuns();
+  refreshCheckpoints();
+  if (state.job) {
+    renderJob();
+    pollJob();
+  }
+  // CLI から始めた学習も一覧に現れるようにする。
+  setInterval(() => {
+    if (!document.hidden && currentTab() === 'training' && state.job?.status !== 'running') refreshRuns();
+  }, 8000);
+  addEventListener('focus', () => refreshCheckpoints());
+}
+
+init();

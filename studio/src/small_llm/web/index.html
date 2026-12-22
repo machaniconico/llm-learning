@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Small LLM Studio</title>
+  <script>
+    try {
+      if (localStorage.getItem('slm-theme') === 'light') document.documentElement.dataset.theme = 'light';
+    } catch (e) { /* storage disabled: keep the dark default */ }
+  </script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230F172A'/%3E%3Cpath d='M4 8h7M13 8h7M4 12h4M10 12h10M4 16h11M17 16h3' stroke='%2322C55E' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <!-- Web フォントは任意。読み込めない環境では styles.css のシステムフォントで描画する。 -->
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" media="print" onload="this.media='all'"
+        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">本文へ移動</a>
+
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7h7M13 7h8M3 12h4M10 12h11M3 17h11M17 17h4" stroke-width="2.6"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M7 15l4-5 3 3 5-7"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></symbol>
+    <symbol id="i-token" viewBox="0 0 24 24"><path d="M3 6h6v12H3zM11 6h4v12h-4zM17 6h4v12h-4z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.500z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17v.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2M20 20v-4h-4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v16M6 14l6 6 6-6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4M6 10l6-6 6 6"/></symbol>
+  </svg>
+
+  <header class="masthead">
+    <h1 class="brand"><svg class="icon brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>Small LLM Studio</h1>
+    <ul class="env" id="env" aria-label="GPU ステータス" aria-live="polite">
+      <li class="badge">GPU を確認中</li>
+    </ul>
+    <div class="masthead-actions">
+      <a class="btn btn-quiet" href="/docs" target="_blank" rel="noopener">API<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+      <button type="button" class="btn btn-quiet btn-icon" id="theme-toggle" aria-pressed="false" aria-label="ライトテーマ">
+        <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="ワークスペース">
+    <button type="button" role="tab" id="tab-training" aria-controls="panel-training" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Training Monitor</button>
+    <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Chat &amp; Playground</button>
+    <button type="button" role="tab" id="tab-tokenizer" aria-controls="panel-tokenizer" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-token"/></svg>Tokenizer Lab</button>
+    <button type="button" role="tab" id="tab-inspector" aria-controls="panel-inspector" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Model Inspector</button>
+  </nav>
+
+  <div class="offline" id="offline" hidden></div>
+
+  <main id="main" tabindex="-1">
+    <noscript><p class="notice notice-error">この画面の操作には JavaScript が必要です。</p></noscript>
+
+    <!-- Training Monitor -->
+    <section role="tabpanel" id="panel-training" aria-labelledby="tab-training">
+      <div class="train-layout">
+        <div class="train-main">
+          <div class="toolbar">
+            <label class="field field-inline" for="run-select"><span>Run</span>
+              <select id="run-select" disabled></select>
+            </label>
+            <button type="button" class="btn btn-icon" id="runs-refresh" aria-label="Run 一覧を更新"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+            <p class="live" id="live" data-state="idle" role="status">未接続</p>
+          </div>
+
+          <div id="job" class="job" hidden></div>
+          <div id="run-empty" hidden></div>
+
+          <div id="run-view" hidden>
+            <dl class="readouts" id="readouts"></dl>
+            <div class="charts">
+              <figure class="chart chart-wide">
+                <figcaption>
+                  <h3>Loss</h3>
+                  <ul class="legend">
+                    <li><i class="key key-train"></i>Train</li>
+                    <li><i class="key key-val"></i>Val</li>
+                  </ul>
+                </figcaption>
+                <div class="plot" id="chart-loss"></div>
+              </figure>
+              <figure class="chart">
+                <figcaption><h3>学習率</h3></figcaption>
+                <div class="plot" id="chart-lr"></div>
+              </figure>
+              <figure class="chart">
+                <figcaption><h3>Tokens / 秒</h3></figcaption>
+                <div class="plot" id="chart-tps"></div>
+              </figure>
+              <figure class="chart chart-wide">
+                <figcaption><h3>VRAM 使用量</h3></figcaption>
+                <div class="plot" id="chart-vram"></div>
+              </figure>
+            </div>
+
+            <details class="data-table" id="table-details">
+              <summary>数値テーブル (直近 100 ステップ)</summary>
+              <div class="table-scroll" id="metric-table" tabindex="0" role="region" aria-label="学習指標の数値テーブル"></div>
+            </details>
+
+            <section class="samples" aria-labelledby="samples-title">
+              <h2 id="samples-title">生成サンプル</h2>
+              <ol id="samples"></ol>
+            </section>
+          </div>
+        </div>
+
+        <aside class="panel job-form" aria-labelledby="job-title">
+          <h2 id="job-title">学習ジョブ</h2>
+          <form id="job-form" novalidate>
+            <fieldset class="segmented">
+              <legend class="visually-hidden">学習の種類</legend>
+              <label><input type="radio" name="kind" value="pretrain" checked><span>Pretrain</span></label>
+              <label><input type="radio" name="kind" value="sft"><span>SFT</span></label>
+              <label><input type="radio" name="kind" value="dpo"><span>DPO</span></label>
+              <label><input type="radio" name="kind" value="grpo"><span>GRPO</span></label>
+              <label><input type="radio" name="kind" value="hf-sft"><span>HF SFT</span></label>
+            </fieldset>
+
+            <fieldset class="presets" data-for="pretrain">
+              <legend>プリセット</legend>
+              <div class="preset-grid" id="preset-grid"></div>
+            </fieldset>
+
+            <div class="field-row" data-for="sft dpo grpo" hidden>
+              <label class="field" for="f-source"><span>元にする Run</span>
+                <input id="f-source" name="source" value="pretrain" list="source-list" autocomplete="off" spellcheck="false">
+                <small class="error" id="e-source"></small>
+              </label>
+              <label class="field" for="f-source_which"><span>チェックポイント</span>
+                <select id="f-source_which" name="source_which"><option>latest</option><option>best</option></select>
+                <small class="error" id="e-source_which"></small>
+              </label>
+              <datalist id="source-list"></datalist>
+            </div>
+            <div class="field-row" data-for="dpo grpo" hidden>
+              <label class="field" for="f-reference"><span>参照 Run（任意）</span>
+                <input id="f-reference" name="reference" placeholder="元の Run" list="source-list" autocomplete="off">
+                <small class="error" id="e-reference"></small>
+              </label>
+              <label class="field" for="f-reference_which"><span>参照先</span>
+                <select id="f-reference_which" name="reference_which"><option value="">自動</option><option>latest</option><option>best</option></select>
+                <small class="error" id="e-reference_which"></small>
+              </label>
+            </div>
+            <div class="stack" data-for="hf-sft" hidden>
+              <p class="hint hf-hint" role="status" hidden></p>
+              <label class="field" for="f-model"><span>ベースモデル（data/hf-models/ 内）</span>
+                <input id="f-model" name="model" value="data/hf-models/qwen2.5-0.5b-instruct" spellcheck="false">
+                <small class="error" id="e-model"></small>
+              </label>
+              <label class="field" for="f-max_length"><span>最大系列長</span>
+                <input id="f-max_length" name="max_length" type="number" min="1" step="1" value="512">
+                <small class="error" id="e-max_length"></small>
+              </label>
+            </div>
+            <div data-for="sft dpo grpo hf-sft" hidden>
+              <label class="field" for="f-dataset"><span>データセット (data/ 内の .jsonl)</span>
+                <input id="f-dataset" name="dataset" value="data/sft-demo.jsonl" autocomplete="off" spellcheck="false">
+                <small class="error" id="e-dataset"></small>
+              </label>
+            </div>
+            <label class="check" data-for="sft" hidden><input type="checkbox" name="lora" aria-controls="lora-fields"><span>LoRA で学習</span></label>
+            <fieldset id="lora-fields" class="field-row" hidden>
+              <legend>LoRA 設定</legend>
+              <label class="field" for="f-rank"><span>Rank</span>
+                <input id="f-rank" name="rank" type="number" min="1" step="1" value="8">
+                <small class="error" id="e-rank"></small>
+              </label>
+              <label class="field" for="f-alpha"><span>Alpha</span>
+                <input id="f-alpha" name="alpha" type="number" min="0" step="any" value="16">
+                <small class="error" id="e-alpha"></small>
+              </label>
+              <label class="field" for="f-dropout"><span>Dropout</span>
+                <input id="f-dropout" name="dropout" type="number" min="0" step="any" value="0">
+                <small class="error" id="e-dropout"></small>
+              </label>
+            </fieldset>
+            <div data-for="dpo" hidden>
+              <label class="field" for="f-beta"><span>Beta</span>
+                <input id="f-beta" name="beta" type="number" min="0" step="any" value="0.1">
+                <small class="error" id="e-beta"></small>
+              </label>
+            </div>
+            <div class="field-row" data-for="grpo" hidden>
+              <label class="field" for="f-group_size"><span>候補数</span>
+                <input id="f-group_size" name="group_size" type="number" min="2" step="1" value="4" max="8">
+                <small class="error" id="e-group_size"></small>
+              </label>
+              <label class="field" for="f-max_new_tokens"><span>最大生成トークン</span>
+                <input id="f-max_new_tokens" name="max_new_tokens" type="number" min="1" step="1" value="32" max="128">
+                <small class="error" id="e-max_new_tokens"></small>
+              </label>
+              <label class="field" for="f-kl_beta"><span>KL 係数</span>
+                <input id="f-kl_beta" name="kl_beta" type="number" min="0" step="any" value="0.04">
+                <small class="error" id="e-kl_beta"></small>
+              </label>
+              <label class="field" for="f-clip_eps"><span>Clip ε</span>
+                <input id="f-clip_eps" name="clip_eps" type="number" min="0" step="any" value="0.2">
+                <small class="error" id="e-clip_eps"></small>
+              </label>
+              <label class="field" for="f-policy_updates"><span>方策の更新回数</span>
+                <input id="f-policy_updates" name="policy_updates" type="number" min="1" step="1" value="2">
+                <small class="error" id="e-policy_updates"></small>
+              </label>
+            </div>
+
+            <label class="field" for="f-run_id"><span>Run ID</span>
+              <input id="f-run_id" name="run_id" value="pretrain" maxlength="80" autocomplete="off" spellcheck="false">
+              <small class="error" id="e-run_id"></small>
+            </label>
+            <div class="field-row">
+              <label class="field" for="f-batch_size"><span>バッチサイズ</span>
+                <input id="f-batch_size" name="batch_size" type="number" min="1" step="1" value="4" inputmode="numeric">
+                <small class="error" id="e-batch_size"></small>
+              </label>
+              <label class="field" for="f-max_steps"><span>最大ステップ</span>
+                <input id="f-max_steps" name="max_steps" type="number" min="1" step="1" value="300" inputmode="numeric">
+                <small class="error" id="e-max_steps"></small>
+              </label>
+            </div>
+
+            <details class="advanced" id="advanced">
+              <summary>詳細設定</summary>
+              <div class="field-row">
+                <label class="field" for="f-lr"><span>学習率</span>
+                  <input id="f-lr" name="lr" type="number" min="0" step="any" value="3e-4" inputmode="decimal">
+                  <small class="error" id="e-lr"></small>
+                </label>
+                <label class="field" for="f-warmup"><span>ウォームアップ</span>
+                  <input id="f-warmup" name="warmup" type="number" min="0" step="1" value="10" inputmode="numeric">
+                  <small class="error" id="e-warmup"></small>
+                </label>
+                <label class="field" for="f-grad_accum"><span>勾配累積</span>
+                  <input id="f-grad_accum" name="grad_accum" type="number" min="1" step="1" value="1" inputmode="numeric">
+                  <small class="error" id="e-grad_accum"></small>
+                </label>
+                <label class="field" for="f-grad_clip"><span>勾配クリップ</span>
+                  <input id="f-grad_clip" name="grad_clip" type="number" min="0" step="any" value="1" inputmode="decimal">
+                  <small class="error" id="e-grad_clip"></small>
+                </label>
+                <label class="field" for="f-eval_interval"><span>評価間隔</span>
+                  <input id="f-eval_interval" name="eval_interval" type="number" min="1" step="1" value="50" inputmode="numeric">
+                  <small class="error" id="e-eval_interval"></small>
+                </label>
+                <label class="field" for="f-seed"><span>Seed</span>
+                  <input id="f-seed" name="seed" type="number" step="1" value="42" inputmode="numeric">
+                  <small class="error" id="e-seed"></small>
+                </label>
+              </div>
+              <label class="check"><input type="checkbox" name="compile"><span>torch.compile を使う</span></label>
+              <label class="check" data-for="pretrain sft dpo grpo"><input type="checkbox" name="resume"><span>チェックポイントから再開</span></label>
+            </details>
+
+            <div id="job-error" tabindex="-1" aria-live="assertive"></div>
+            <button type="submit" class="btn btn-primary btn-block" id="job-submit"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>学習を開始</span></button>
+          </form>
+          <form id="merge-form" data-for="sft" aria-labelledby="merge-title" hidden>
+            <h3 id="merge-title">LoRA マージ</h3>
+            <label class="field"><span>アダプターの Run</span>
+              <select id="adapter-run" name="adapter_run" disabled></select>
+            </label>
+            <label class="field"><span>出力先の新しい Run ID</span>
+              <input id="merge-id" name="run_id" maxlength="80" required pattern="[a-zA-Z0-9_\-]{1,80}" value="sft-merged" aria-describedby="merge-status">
+            </label>
+            <button class="btn" type="submit" disabled>マージして保存</button>
+            <div id="merge-status" role="status"></div>
+          </form>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Chat & Playground -->
+    <section role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden>
+      <div class="chat-layout">
+        <aside class="panel chat-settings" aria-label="生成設定">
+          <label class="field" for="ckpt-select"><span>チェックポイント / HF アダプター</span>
+            <select id="ckpt-select" disabled></select>
+          </label>
+          <p class="hint hf-hint" role="status" hidden></p>
+          <fieldset class="segmented" id="chat-mode">
+            <legend class="visually-hidden">生成モード</legend>
+            <label><input type="radio" name="mode" value="complete" checked><span>続き書き</span></label>
+            <label><input type="radio" name="mode" value="chat"><span>SFT チャット</span></label>
+          </fieldset>
+          <div class="sliders" id="sliders"></div>
+        </aside>
+
+        <div class="panel conversation">
+          <div class="conversation-head">
+            <h2>Playground</h2>
+            <p class="gen-meta" id="gen-meta"></p>
+            <button type="button" class="btn btn-quiet" id="chat-clear" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>履歴を消去</button>
+          </div>
+          <div class="log" id="log" role="region" aria-label="生成結果" tabindex="0"></div>
+          <form class="composer" id="composer">
+            <div id="chat-error" aria-live="assertive"></div>
+            <label class="visually-hidden" for="prompt">プロンプト</label>
+            <textarea id="prompt" rows="3" placeholder="Once upon a time"></textarea>
+            <div class="composer-actions">
+              <p class="hint"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> で生成、<kbd>Esc</kbd> で中断・クリア</p>
+              <button type="button" class="btn btn-danger" id="gen-stop" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>中断</button>
+              <button type="submit" class="btn btn-primary" id="gen-send" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>生成</button>
+            </div>
+          </form>
+        </div>
+
+        <aside class="panel topk" aria-labelledby="topk-title">
+          <h2 id="topk-title">次トークン Top-10</h2>
+          <p class="gen-meta" id="topk-meta"></p>
+          <div id="topk-body"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Tokenizer Lab -->
+    <section role="tabpanel" id="panel-tokenizer" aria-labelledby="tab-tokenizer" hidden>
+      <div class="tok-layout">
+        <div class="panel tok-input">
+          <div class="tok-input-head">
+            <label for="tok-text">分割するテキスト</label>
+            <div class="sample-picker">
+              <span class="sample-label">サンプル:</span>
+              <div class="chips" id="tok-samples" role="group" aria-label="サンプル文"></div>
+            </div>
+          </div>
+          <textarea id="tok-text" rows="5" placeholder="日本語や英語を入力"></textarea>
+          <p class="hint"><kbd>Esc</kbd> でクリア</p>
+        </div>
+        <dl class="readouts" id="tok-stats"></dl>
+        <div id="tok-message" aria-live="polite"></div>
+        <div class="panel" id="tok-result" hidden>
+          <h2>トークン境界</h2>
+          <div class="tok-view" id="tok-view"></div>
+          <h2>トークン ID</h2>
+          <div class="tok-ids" id="tok-ids" role="group" aria-label="トークン ID 一覧。矢印キーで移動"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Model Inspector -->
+    <section role="tabpanel" id="panel-inspector" aria-labelledby="tab-inspector" hidden>
+      <div class="insp-toolbar">
+        <fieldset class="segmented">
+          <legend class="visually-hidden">プリセット</legend>
+          <label><input type="radio" name="model" value="nano" checked><span>nano</span></label>
+          <label><input type="radio" name="model" value="micro"><span>micro</span></label>
+          <label><input type="radio" name="model" value="small"><span>small</span></label>
+          <label><input type="radio" name="model" value="medium"><span>medium</span></label>
+        </fieldset>
+        <label class="field field-inline" for="insp-ckpt"><span>チェックポイント</span>
+          <select id="insp-ckpt" disabled></select>
+        </label>
+        <label class="field field-inline" for="insp-vocab"><span>語彙サイズ</span>
+          <input id="insp-vocab" type="text" value="8,192" inputmode="numeric" autocomplete="off">
+        </label>
+      </div>
+      <div class="insp-layout">
+        <div class="panel arch-panel">
+          <h2 id="arch-title">アーキテクチャ</h2>
+          <p class="arch-guide">層や <span class="nowrap">合流点 (+)</span> を選ぶと、形状・数式・設計意図を確認できます。</p>
+          <div id="arch"></div>
+          <button type="button" class="btn arch-jump" id="arch-jump"><span><span id="arch-jump-name"></span> の解説へ</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        </div>
+        <section class="panel detail-panel" id="detail-panel" aria-label="選択中の層の解説" tabindex="0">
+          <button type="button" class="btn btn-small detail-back" id="detail-back"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>図に戻る</button>
+          <div id="node-detail" aria-live="polite"></div>
+        </section>
+      </div>
+      <div class="insp-stats">
+        <div class="panel">
+          <h2>パラメータ数</h2>
+          <div id="params"></div>
+        </div>
+        <div class="panel">
+          <h2>推定 VRAM</h2>
+          <div id="vram-est"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>プリセット比較</h2>
+        <div id="compare"></div>
+      </div>
+    </section>
+  </main>
+
+  <p class="visually-hidden" id="announce" role="status"></p>
+</body>
+</html>

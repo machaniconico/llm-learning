@@ -19,6 +19,7 @@ export default defineConfig({
         ignored: [
           "**/.omc/**",
           "**/.goal-loop/**",
+          "**/studio/**",
           "**/test-results/**",
           "**/playwright-report/**",
         ],

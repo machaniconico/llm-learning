@@ -1,5 +1,6 @@
 ---
 import ChapterSummary from "../../components/diagrams/ChapterSummary"
+import StudioBridge from '../../components/StudioBridge'
 import {pathFor} from '../../paths'
 import Layout from '../../layouts/WorkbenchLayout.astro'
 import {getCollection,render} from 'astro:content'
@@ -13,6 +14,7 @@ const {Content}=await render(entry!)
 <p>文の中で、今読んでいる語と関係の深い言葉をどう見つけるのでしょう。</p>
 <Content/>
 <ChapterSummary slug={entry!.data.slug}/>
+<StudioBridge client:load slug={entry!.data.slug}/>
 <a class="primary" href={pathFor('learn/m4-transformer-gpt')}>次の章へ GPT の構造</a>
 </article>
 </Layout>

@@ -901,3 +901,30 @@ th:first-child, td:first-child { text-align: left; }
   #metric-table td:first-child { grid-column: 1 / -1; background: var(--card); font-weight: 600; }
   #metric-table td:first-child::before { display: inline; margin-right: 8px; }
 }
+
+.comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.comparison section { padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
+.comparison .turn-meta { font: 0.78rem/1.6 var(--mono); }
+.comparison [data-busy] h3 { text-decoration: underline var(--accent) 2px; text-underline-offset: 4px; }
+#bpe-message:empty, #attn-message:empty { display: none; }
+#bpe-tokens, #bpe-pair, #attn-value { font: 0.875rem/1.8 var(--mono); }
+#bpe-tokens { max-height: 20rem; overflow: auto; }
+#bpe-tokens span, #bpe mark { padding: 2px 6px; background: var(--sunken); border-radius: var(--radius-sm); }
+#bpe mark { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+#attention { margin-bottom: 16px; }
+#attn-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.attn-checkpoint { flex: 0 1 14rem; }
+.attn-input { flex: 1 1 9rem; max-width: 18rem; }
+#attn-view { display: flex; gap: 8px; min-width: 0; }
+#attn-result { width: min(100%, 640px); }
+#attn-value { overflow-wrap: anywhere; }
+#attn-map svg { display: block; max-width: 100%; height: auto; }
+#attn-map text { fill: var(--fg); font: 12px var(--mono); }
+#attn-map rect { stroke: var(--card); vector-effect: non-scaling-stroke; cursor: crosshair; }
+#attn-map rect.masked { stroke: var(--border); }
+#attn-map rect:hover { stroke: var(--muted); stroke-width: 2; }
+#attn-map rect:is([tabindex="0"], :focus) { stroke: var(--fg); stroke-width: 3; }
+#attn-map rect:focus-visible { outline: none; }
+.heat-scale { display: flex; gap: 8px; align-items: center; font: 0.8rem var(--mono); }
+.heat-scale span { height: 10px; width: 128px; background: linear-gradient(to right, color-mix(in srgb, var(--accent) 24%, transparent), var(--accent)); }
+#attention :is(button, select, textarea), #bpe :is(button, input) { min-height: 44px; }

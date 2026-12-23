@@ -30,15 +30,21 @@ class Attention(nn.Module):
         self.qkv = nn.Linear(c.d_model, c.d_model + 2 * self.kv_width, bias=False)
         self.out = nn.Linear(c.d_model, c.d_model, bias=False)
 
-    def forward(
-        self, x: Tensor, cos: Tensor, sin: Tensor, past: tuple[Tensor, Tensor] | None
-    ) -> tuple[Tensor, tuple[Tensor, Tensor]]:
+    def project(
+        self, x: Tensor, cos: Tensor, sin: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor]:
         batch, length, width = x.shape
         q, k, v = (
             part.view(batch, length, -1, self.dim).transpose(1, 2)
             for part in self.qkv(x).split([width, self.kv_width, self.kv_width], dim=-1)
         )
-        q, k = rotate(q, cos, sin), rotate(k, cos, sin)
+        return rotate(q, cos, sin), rotate(k, cos, sin), v
+
+    def forward(
+        self, x: Tensor, cos: Tensor, sin: Tensor, past: tuple[Tensor, Tensor] | None
+    ) -> tuple[Tensor, tuple[Tensor, Tensor]]:
+        length = x.size(1)
+        q, k, v = self.project(x, cos, sin)
         mask = None
         if past is not None:
             offset = past[0].size(2)
@@ -124,6 +130,33 @@ class Transformer(nn.Module):
         if cache is not None:
             cache[:] = updated
         return self.head(self.norm(x))
+
+
+@torch.inference_mode()
+def inspect_attention(model: Transformer, ids: Tensor) -> Tensor:
+    """Return causal probabilities [layer, query head, query, key] for one sequence."""
+    if ids.ndim == 1:
+        ids = ids.unsqueeze(0)
+    limit = min(64, model.config.context_len)
+    if ids.ndim != 2 or ids.size(0) != 1 or not 1 <= ids.size(1) <= limit:
+        raise ValueError(f"expected one sequence of 1..{limit} tokens")
+    length = ids.size(1)
+    cos, sin = model.cos[:length], model.sin[:length]
+    future = torch.ones(length, length, dtype=torch.bool, device=cos.device).triu(1)
+    x = model.embed(ids.to(cos.device))
+    weights = []
+    for block in model.blocks:
+        attn = block.attn
+        q, k, v = attn.project(block.before_attn(x), cos, sin)
+        groups = q.size(1) // k.size(1)
+        k = k.repeat_interleave(groups, dim=1)
+        scores = (q.float() @ k.float().transpose(-1, -2)) * attn.dim**-0.5
+        probs = scores.masked_fill(future, -torch.inf).softmax(-1)
+        weights.append(probs[0])
+        result = probs.to(v.dtype) @ v.repeat_interleave(groups, dim=1)
+        x = x + attn.out(result.transpose(1, 2).reshape_as(x))
+        x = x + block.ff(block.before_ff(x))
+    return torch.stack(weights)
 
 
 def parameter_count(model: nn.Module) -> int:

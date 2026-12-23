@@ -1,4 +1,5 @@
 import LlmPipelineMap from "./diagrams/overview/LlmPipelineMap";
+import StudioBridge from "./StudioBridge";
 import { useEffect, useState, useRef } from "react";
 import { useStore } from "@nanostores/react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -949,6 +950,15 @@ export function Home() {
         <p role="status">進捗を読み込んでいます。</p>
       )}
       <Roadmap />
+      <StudioBridge>
+        <a
+          href={
+            pathFor(cap ? "capstone" : "learn/" + m.slug) + "#studio-experiment"
+          }
+        >
+          {cap ? "最終課題" : "M" + m.number + " " + m.title}の実機実験へ
+        </a>
+      </StudioBridge>
     </div>
   );
 }

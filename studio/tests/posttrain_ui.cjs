@@ -152,6 +152,121 @@ async function check(browser) {
   await alignedColumns('#lora-fields .field', 3);
   await alignedColumns('#readouts > div', 6);
   await page.click('#tab-chat');
+  // Keep both streams under test control so B cannot start while A holds the GPU.
+  const requests = [];
+  const blocked = [];
+  await page.route('**/generate/stream', async (route) => {
+    const request = route.request();
+    requests.push(request.postDataJSON());
+    await new Promise((release) => blocked.push(release));
+    const text = request.url().includes('/hf/') ? 'after' : 'before';
+    const token = JSON.stringify({ text, id: 1, top: [] });
+    await route.fulfill({ contentType: 'text/event-stream',
+      body: `event: token\ndata: ${token}\n\nevent: done\ndata: {}\n\n` });
+  });
+  await page.check('#compare-mode');
+  await page.selectOption('#compare-ckpt', 'hf/HF');
+  await page.fill('#prompt', '比較');
+  const waitForStream = () => page.waitForRequest('**/generate/stream');
+  const startComparison = async () => {
+    await Promise.all([waitForStream(), page.click('#gen-send')]);
+    await page.waitForSelector('.comparison [data-busy]');
+  };
+  const finishFirst = async () => {
+    const next = waitForStream();
+    blocked.shift()();
+    await next;
+    await page.waitForSelector('.comparison section:nth-child(2)[data-busy]');
+  };
+  await startComparison();
+  assert.equal(requests.length, 1);
+  await finishFirst();
+  const { run_id, which, chat, ...settings } = requests[0];
+  assert.equal(run_id, 'merged');
+  assert.equal(which, 'latest');
+  assert.equal(chat, false);
+  assert.equal(settings.prompt, '比較');
+  assert.deepEqual(requests[1], { ...settings, run_id: 'hf' });
+  blocked.shift()();
+  await page.waitForSelector('#gen-send:enabled');
+  assert.deepEqual(await page.locator('.comparison .turn-text').allTextContents(), ['before', 'after']);
+  for (const meta of await page.locator('.comparison .turn-meta').allTextContents()) {
+    assert.match(meta, /1 tokens .*tok\/s/);
+  }
+  await alignedColumns('.comparison section', 2);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await fits();
+  for (const stopSecond of [false, true]) {
+    await startComparison();
+    if (stopSecond) await finishFirst();
+    await page.click('#gen-stop');
+    await page.waitForSelector('#gen-send:enabled');
+    blocked.shift()();
+    assert.match(await page.innerText('#gen-meta'), /中断/);
+  }
+  assert.equal(requests.length, 5);
+  await page.uncheck('#compare-mode');
+  assert(!await page.isVisible('#compare-ckpt'));
+  assert(await page.isVisible('.topk'));
+
+  const matrix = (p) => [[1, 0], [p, 1 - p]];
+  replies['/api/inspect/attention'] = {
+    tokens: ['a', 'b'], n_layers: 2, n_heads: 2,
+    weights: [[matrix(0.25), matrix(0.5)], [matrix(0.75), matrix(1)]],
+  };
+  await page.click('#tab-inspector');
+  await page.fill('#attn-text', 'ab');
+  assert.deepEqual(await submit('inspect/attention', '#attn-run'),
+    { run_id: 'merged', which: 'latest', text: 'ab', max_tokens: 32 });
+  const cells = page.locator('#attn-map svg rect');
+  await cells.first().waitFor();
+  assert.equal(await cells.count(), 4);
+  await cells.nth(2).hover();
+  assert.match(await page.textContent('#attn-value'), /b → a: 0.250/);
+  await page.selectOption('#attn-layer', '1');
+  await page.selectOption('#attn-head', '1');
+  await cells.first().focus();
+  await page.keyboard.press('ArrowDown');
+  assert.match(await page.textContent('#attn-value'), /b → a: 1.000/);
+  const checkpoint = replies['/api/checkpoints'][0];
+  replies['/api/checkpoints'].push({ ...checkpoint, run_id: 'another' });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForSelector('#attn-ckpt option[value="another/latest"]', { state: 'attached' });
+  assert.equal(await cells.count(), 4);
+  assert.equal(await page.inputValue('#attn-layer'), '1');
+  assert.equal(await page.inputValue('#attn-head'), '1');
+  assert.match(await page.textContent('#attn-value'), /b → a: 1.000/);
+  await fits();
+
+  checkpoint.step = 2;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('#attn-ckpt option[value="merged/latest"]').filter({ hasText: '(step 2)' })
+    .waitFor({ state: 'attached' });
+  assert.equal(await cells.count(), 0);
+  assert.equal(await page.inputValue('#attn-ckpt'), 'merged/latest');
+
+  replies['/api/tokenizer/inspect'] = { tokens: ['ab'], ids: [262], bytes: [97, 98], characters: 2, compression: 2 };
+  replies['/api/tokenizer/merges'] = { steps: [
+    { step: 0, pair: null, merged: '', tokens: ['a', 'b'], count: 2 },
+    { step: 1, pair: ['a', 'b'], merged: 'ab', tokens: ['ab'], count: 1 },
+  ] };
+  await page.click('#tab-tokenizer');
+  await page.fill('#tok-text', 'ab');
+  await page.click('#bpe-next');
+  assert.equal(await page.innerText('#bpe-tokens mark'), 'ab');
+  assert.equal(await page.innerText('#bpe-stats'), '2 バイト → 1 トークン（50.0% 削減）');
+  await page.click('#bpe-prev');
+  assert.equal(await page.inputValue('#bpe-step'), '0');
+  await page.press('#bpe-step', 'End');
+  assert.equal(await page.inputValue('#bpe-step'), '1');
+  await page.click('#bpe-play');
+  assert.equal(await page.innerText('#bpe-play'), '一時停止');
+  await page.click('#bpe-play');
+  assert.equal(await page.innerText('#bpe-play'), '自動再生');
+  await page.click('#bpe-play');
+  await page.waitForSelector('#bpe-next:disabled');
+  await fits();
+  await page.click('#tab-chat');
   replies['/api/hf/adapters'].available = false;
   await page.reload();
   await page.waitForSelector('.chat-settings .hf-hint');

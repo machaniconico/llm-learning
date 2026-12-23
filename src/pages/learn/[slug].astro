@@ -1,5 +1,6 @@
 ---
 import ChapterSummary from "../../components/diagrams/ChapterSummary"
+import StudioBridge from '../../components/StudioBridge'
 import { getCollection, render } from 'astro:content'
 import Layout from '../../layouts/WorkbenchLayout.astro'
 import { fromSlug } from '../../domain/curriculum/course'
@@ -24,6 +25,7 @@ const next=course[current.number]
 <Prerequisites client:load slug={data.slug}/>
 <Content/>
 <ChapterSummary slug={data.slug}/>
+<StudioBridge client:load slug={data.slug}/>
 <a class="primary" href={pathFor(next?'learn/'+next.slug:'capstone')}>{next?'次の章へ '+next.title:'最終課題へ'}</a>
 </article>
 </Layout>

@@ -7,10 +7,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import torch
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
@@ -27,12 +28,13 @@ from .config import (
     Settings,
     SFTConfig,
     TrainConfig,
+    Which,
 )
 from .generate import generate, prompt_ids
 from .hf_generate import load_hf_adapter, stream_hf
 from .lora import merge_adapter_run
-from .model import device_name, environment
-from .tokenizer import inspect_text, load_tokenizer
+from .model import device_name, environment, inspect_attention
+from .tokenizer import TOKENIZER, inspect_text, load_tokenizer, trace_bpe_merges
 from .train_dpo import dpo
 from .train_grpo import grpo
 from .train_hf import chat_ids, hf_modules, hf_sft
@@ -51,6 +53,17 @@ HF_FILES = ("studio.json", "adapter_config.json", "adapter_model.safetensors")
 
 class Inspection(Settings):
     text: str
+
+
+class AttentionRequest(Settings):
+    run_id: RunID
+    which: Which
+    text: str = Field(min_length=1, max_length=4096)
+    max_tokens: int = Field(default=32, ge=1, le=64, strict=True)
+
+
+class TraceRequest(Settings):
+    text: str = Field(max_length=256)
 
 
 class Request(GenerateConfig):
@@ -351,6 +364,31 @@ def inspect(body: Inspection) -> dict:
         return inspect_text(None, body.text)
     except FileNotFoundError as exc:
         raise HTTPException(404, "train tokenizer first") from exc
+
+
+@app.post("/api/tokenizer/merges")
+def tokenizer_merges(body: TraceRequest) -> dict:
+    try:
+        return {"steps": trace_bpe_merges(TOKENIZER, body.text)}
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "train tokenizer first") from exc
+
+
+@app.post("/api/inspect/attention")
+def attention(body: AttentionRequest) -> dict:
+    with gpu_slot():
+        path = required(checkpoint(body.run_id, body.which))
+        tok = load_tokenizer()
+        model = load_model(path, tok, device_name())
+        enc = tok.encode(body.text)
+        limit = min(body.max_tokens, model.config.context_len)
+        weights = inspect_attention(model, torch.tensor(enc.ids[:limit]))
+        return {
+            "tokens": enc.tokens[:limit],
+            "n_layers": model.config.n_layers,
+            "n_heads": model.config.n_heads,
+            "weights": weights.tolist(),
+        }
 
 
 class GenerationStream(StreamingResponse):

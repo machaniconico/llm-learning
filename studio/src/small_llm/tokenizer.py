@@ -1,5 +1,8 @@
+import json
+import re
 from collections.abc import Iterable
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
 
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -59,3 +62,55 @@ def inspect_text(tok: Tokenizer | None, text: str) -> dict:
         "characters": len(text),
         "compression": len(text) / len(enc.ids) if enc.ids else 0.0,
     }
+
+
+def trace_bpe_merges(tok_path: Path, text: str) -> list[dict]:
+    """Replay ranked, non-overlapping merges within ByteLevel word boundaries."""
+    tok = load_tokenizer(tok_path)
+    merges = json.loads(tok.to_str())["model"]["merges"]
+    ranks = {
+        tuple(rule.split(" ") if isinstance(rule, str) else rule): rank
+        for rank, rule in enumerate(merges)
+    }
+    # Added tokens bypass the ByteLevel pre-tokenizer.
+    words = []
+    for chunk in re.split("(" + "|".join(map(re.escape, SPECIAL)) + ")", text):
+        if chunk in SPECIAL:
+            words.append([chunk])
+        elif chunk:
+            words.extend(
+                list(word) for word, _ in tok.pre_tokenizer.pre_tokenize_str(chunk)
+            )
+
+    steps = []
+    pair = None
+    while True:
+        tokens = [token for word in words for token in word]
+        steps.append(
+            {
+                "step": len(steps),
+                "pair": list(pair) if pair else None,
+                "merged": "".join(pair) if pair else "",
+                "tokens": tokens,
+                "count": len(tokens),
+            }
+        )
+        candidates = (p for word in words for p in pairwise(word) if p in ranks)
+        pair = min(candidates, key=ranks.get, default=None)
+        if pair is None:
+            break
+        if len(steps) >= 120:
+            steps[-1]["truncated"] = True
+            break
+        for word in words:
+            result = []
+            i = 0
+            while i < len(word):
+                if i + 1 < len(word) and (word[i], word[i + 1]) == pair:
+                    result.append("".join(pair))
+                    i += 2
+                else:
+                    result.append(word[i])
+                    i += 1
+            word[:] = result
+    return steps

@@ -295,6 +295,10 @@
             <select id="ckpt-select" disabled></select>
           </label>
           <p class="hint hf-hint" role="status" hidden></p>
+          <label class="check"><input type="checkbox" id="compare-mode">比較モード（Before / After）</label>
+          <label class="field" id="compare-field" hidden>モデル B（After）
+            <select id="compare-ckpt" disabled></select>
+          </label>
           <fieldset class="segmented" id="chat-mode">
             <legend class="visually-hidden">生成モード</legend>
             <label><input type="radio" name="mode" value="complete" checked><span>続き書き</span></label>
@@ -346,6 +350,24 @@
         </div>
         <dl class="readouts" id="tok-stats"></dl>
         <div id="tok-message" aria-live="polite"></div>
+        <section class="panel stack" id="bpe">
+          <h2>BPE マージ過程ステップ再生</h2>
+          <p class="hint" id="bpe-message" role="status"></p>
+          <div class="stack" id="bpe-controls" hidden>
+            <div class="slider">
+              <label for="bpe-step">ステップ</label><output for="bpe-step" id="bpe-position"></output>
+              <input type="range" id="bpe-step" min="0" value="0">
+            </div>
+            <div class="chips">
+              <button class="btn" id="bpe-prev">前へ</button>
+              <button class="btn" id="bpe-play">自動再生</button>
+              <button class="btn" id="bpe-next">次へ</button>
+            </div>
+            <p id="bpe-stats"></p>
+            <p id="bpe-pair"></p>
+            <div class="chips" id="bpe-tokens"></div>
+          </div>
+        </section>
         <div class="panel" id="tok-result" hidden>
           <h2>トークン境界</h2>
           <div class="tok-view" id="tok-view"></div>
@@ -384,6 +406,28 @@
           <div id="node-detail" aria-live="polite"></div>
         </section>
       </div>
+      <section class="panel stack" id="attention">
+        <h2>Attention ヒートマップ</h2>
+        <p id="attn-empty" class="hint">自作モデルのチェックポイントがありません。事前学習後に利用できます。</p>
+        <form id="attn-form" hidden>
+          <label class="field attn-checkpoint"><span>チェックポイント</span><select id="attn-ckpt"></select></label>
+          <label class="field attn-input"><span>入力テキスト（先頭 32 トークンまで）</span>
+            <textarea id="attn-text" rows="1" required maxlength="4096">東京は日本の首都です。</textarea>
+          </label>
+          <button class="btn btn-primary" id="attn-run">Attention を計算</button>
+          <div id="attn-view" hidden>
+            <label class="field"><span>レイヤー</span><select id="attn-layer"></select></label>
+            <label class="field"><span>ヘッド</span><select id="attn-head"></select></label>
+          </div>
+        </form>
+        <div id="attn-message" role="status"></div>
+        <div id="attn-result" class="stack" hidden>
+          <p class="hint">縦が Query、横が Key です。矢印キーでセルを移動できます。</p>
+          <div class="heat-scale">0 <span></span> 1</div>
+          <output id="attn-value"></output>
+          <div id="attn-map"></div>
+        </div>
+      </section>
       <div class="insp-stats">
         <div class="panel">
           <h2>パラメータ数</h2>

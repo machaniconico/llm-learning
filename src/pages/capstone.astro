@@ -1,5 +1,6 @@
 ---
 import Layout from '../layouts/WorkbenchLayout.astro'
+import StudioBridge from '../components/StudioBridge'
 import {Content} from '../content/modules/mini-capstone.mdx'
 ---
 <Layout slug="mini-capstone" title="最終課題">
@@ -7,5 +8,6 @@ import {Content} from '../content/modules/mini-capstone.mdx'
 <div class="eyebrow">Mini Capstone</div>
 <h1>実験を報告する</h1>
 <Content/>
+<StudioBridge client:load slug="capstone"/>
 </article>
 </Layout>

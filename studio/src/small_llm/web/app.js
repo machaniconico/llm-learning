@@ -278,6 +278,7 @@ function selectTab(name, focus = false) {
     $(`#panel-${id}`).hidden = !active;
     if (active && focus) tab.focus();
   }
+  if (name !== 'tokenizer') pauseBpe();
   history.replaceState(null, '', `#${name}`);
 }
 
@@ -1076,20 +1077,30 @@ async function refreshCheckpoints() {
   if (key === checkpointsKey) return;
   if (checkpointsKey === null) $('#chat-error').replaceChildren();
   checkpointsKey = key;
+  const attentionSelect = $('#attn-ckpt');
+  const previousAttentionKey = attentionSelect.value;
+  const previousAttentionStep = state.checkpoints.find((c) => ckptKey(c) === previousAttentionKey)?.step;
   state.checkpoints = [...list, ...adapters];
   const sources = [...new Set(list.map((c) => c.run_id))];
   $('#source-list').replaceChildren(...sources.map((id) => h('option', { value: id })));
-  for (const select of [$('#ckpt-select'), $('#insp-ckpt')]) {
-    const chat = select.id === 'ckpt-select';
+  for (const select of [$('#ckpt-select'), $('#compare-ckpt'), $('#insp-ckpt'), attentionSelect]) {
+    const chat = ['ckpt-select', 'compare-ckpt'].includes(select.id);
     const items = chat ? state.checkpoints : list;
     const previous = select.value;
     const options = items.map((c) => h('option', { value: ckptKey(c) },
       c.which === 'HF' ? `${c.run_id} / HF LoRA` : `${c.run_id} / ${c.which} (step ${fmtInt(c.step)})`));
-    if (!items.length || !chat) options.unshift(h('option', { value: '' }, items.length ? '選択なし' : 'チェックポイントなし'));
+    if (!items.length || select.id === 'insp-ckpt') options.unshift(h('option', { value: '' }, items.length ? '選択なし' : 'チェックポイントなし'));
     select.replaceChildren(...options);
     select.disabled = !items.length || (chat && Boolean(state.gen));
     if (items.some((c) => ckptKey(c) === previous)) select.value = previous;
+    else if (select.id === 'compare-ckpt' && items.length) select.value = ckptKey(items.find((c) => c !== selectedCheckpoint()) ?? items[0]);
     else if (chat && items.length) select.value = ckptKey(items.find((c) => c.which === 'latest') ?? items[0]);
+  }
+  $('#attn-empty').hidden = Boolean(list.length);
+  $('#attn-form').hidden = !list.length;
+  const attentionStep = list.find((c) => ckptKey(c) === attentionSelect.value)?.step;
+  if (!list.length || attentionSelect.value !== previousAttentionKey || attentionStep !== previousAttentionStep) {
+    resetAttention();
   }
   syncContextLimit();
   renderInspector();
@@ -1120,13 +1131,19 @@ function renderSliders() {
   }));
 }
 
+function comparisonModel() {
+  return $('#compare-mode').checked && state.checkpoints.find((c) => ckptKey(c) === $('#compare-ckpt').value);
+}
+
 function syncContextLimit() {
   const input = $('#s-max_tokens');
   const selected = selectedCheckpoint();
-  $('.topk').hidden = $('#chat-mode').hidden = selected?.which === 'HF';
+  $('#compare-field').hidden = !$('#compare-mode').checked;
+  $('#chat-mode').hidden = selected?.which === 'HF';
+  $('.topk').hidden = $('#chat-mode').hidden || $('#compare-mode').checked;
   $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
   renderLogEmpty();
-  input.max = selected?.config?.context_len ?? 1024;
+  input.max = Math.min(selected?.config?.context_len ?? 1024, comparisonModel()?.config?.context_len ?? Infinity);
   $('output[for="s-max_tokens"]').textContent = input.value;
 }
 
@@ -1245,8 +1262,73 @@ async function readEvents(response, onEvent) {
 function setGenerating(active) {
   $('#gen-stop').hidden = !active;
   syncChatActions();
+  $('#compare-mode').disabled = active;
+  $('#compare-ckpt').disabled = active || !state.checkpoints.length;
   $('#ckpt-select').disabled = active || !state.checkpoints.length;
   $('#log').setAttribute('aria-busy', String(active));
+}
+
+async function streamCard(item, settings, chat, compare, signal) {
+  signal.throwIfAborted();
+  const log = $('#log');
+  const status = $('#gen-meta');
+  const { card, model, label, output, meta } = item;
+  const hf = model.which === 'HF';
+  const body = { ...settings, run_id: model.run_id };
+  if (!hf) Object.assign(body, { which: model.which, chat });
+  card.dataset.busy = '';
+  status.textContent = 'モデルを読み込み中';
+  if (compare) meta.textContent = status.textContent;
+  const begin = performance.now();
+  let started = 0;
+  let outcome = '';
+  let finished = false;
+  let latest = null;
+  let frame = 0;
+  const stats = () => {
+    const elapsed = Math.max(0.001, (performance.now() - begin) / 1000);
+    return `${item.count} tokens / ${elapsed.toFixed(3)} s / ${fmtRate(item.count / elapsed)} tok/s`;
+  };
+  try {
+    const response = await request(hf ? '/api/hf/generate/stream' : '/api/generate/stream',
+      { body, signal });
+    signal.throwIfAborted();
+    announce('生成を開始しました');
+    await readEvents(response, (name, data) => {
+      signal.throwIfAborted();
+      if (name === 'done') finished = true;
+      if (name !== 'token') return;
+      started ||= performance.now();
+      if (data.id !== null) item.count++;
+      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      output.appendData(data.text);
+      if (follow) log.scrollTop = log.scrollHeight;
+      if (!compare && data.top.length) latest = { step: item.count, id: data.id, top: data.top };
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        if (signal.aborted) return;
+        const seconds = (performance.now() - started) / 1000;
+        const count = item.count;
+        status.textContent = `${count} tokens${count > 1 && seconds > 0 ? ` / ${fmtRate((count - 1) / seconds)} tok/s` : ''}`;
+        if (compare) meta.textContent = stats();
+        if (latest) renderTopK(latest);
+      });
+    });
+    signal.throwIfAborted();
+    if (!finished) throw new ApiError(-1, '生成の接続が途中で切れました');
+    outcome = item.count ? `${item.count} tokens` : '出力なし (最初のトークンで終了しました)';
+  } catch (error) {
+    outcome = signal.aborted ? `中断しました (${item.count} tokens)` : '失敗';
+    if (compare) meta.textContent = outcome;
+    throw error;
+  } finally {
+    cancelAnimationFrame(frame);
+    if (latest && !signal.aborted) renderTopK(latest);
+    delete card.dataset.busy;
+    if (!compare) meta.textContent = `${label} ・ ${outcome}`;
+  }
+  if (compare) meta.textContent = stats();
+  return outcome;
 }
 
 async function generate(event) {
@@ -1268,10 +1350,9 @@ async function generate(event) {
     area.focus();
     return;
   }
-  const hf = ckpt.which === 'HF';
-  const body = { run_id: ckpt.run_id, prompt };
-  if (!hf) Object.assign(body, { which: ckpt.which, chat });
-  for (const spec of SLIDERS) body[spec.key] = Number($(`#s-${spec.key}`).value);
+  const second = comparisonModel();
+  const settings = { prompt };
+  for (const spec of SLIDERS) settings[spec.key] = Number($(`#s-${spec.key}`).value);
 
   const controller = new AbortController();
   const generation = ++state.generationSeq;
@@ -1280,72 +1361,49 @@ async function generate(event) {
   setGenerating(true);
   renderTopK(null);
 
-  const output = document.createTextNode('');
-  const meta = h('p', { class: 'turn-meta' }, `${ckpt.run_id} / ${ckpt.which}`);
-  const generated = h('span', { class: chat ? null : 'gen' }, output);
-  const turn = h('article', { class: `turn${chat ? ' turn-chat' : ''}`, 'data-busy': true },
-    chat ? h('p', { class: 'turn-user' }, prompt) : null,
-    meta,
-    h('p', { class: 'turn-text' }, chat ? null : prompt, generated),
-  );
+  const turn = h('article', { class: chat && !second ? 'turn turn-chat' : 'turn' },
+    chat || second ? h('p', { class: 'turn-user' }, prompt) : null);
+  const grid = second ? h('div', { class: 'comparison' }) : turn;
+  if (second) turn.append(grid);
+  const cards = (second ? [ckpt, second] : [ckpt]).map((model, index) => {
+    const label = `${model.run_id} / ${model.which}`;
+    const output = document.createTextNode('');
+    const meta = h('p', { class: 'turn-meta' }, second ? '待機中' : label);
+    const card = second ? h('section', null, h('h3', null, index ? 'After · ' : 'Before · ', label)) : turn;
+    card.append(meta, h('p', { class: 'turn-text' }, chat || second ? null : prompt,
+      h('span', { class: chat || second ? null : 'gen' }, output)));
+    if (second) grid.append(card);
+    return { card, model, label, output, meta, count: 0 };
+  });
   const log = $('#log');
   $('.empty', log)?.remove();
   log.append(turn);
   log.scrollTop = log.scrollHeight;
-  $('#gen-meta').textContent = 'モデルを読み込み中';
-
-  let count = 0;
-  let started = 0;
-  let finished = false;
-  let latest = null;
-  let frame = 0;
+  const status = $('#gen-meta');
   let outcome = '';
+  let active;
   try {
-    const response = await request(hf ? '/api/hf/generate/stream' : '/api/generate/stream', { body, signal: controller.signal });
-    if (generation !== state.generationSeq) return;
-    announce('生成を開始しました');
-    await readEvents(response, (name, data) => {
-      if (generation !== state.generationSeq) return;
-      if (name === 'done') {
-        finished = true;
-        return;
-      }
-      if (name !== 'token') return;
-      started ||= performance.now();
-      if (data.id !== null) count++;
-      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-      output.appendData(data.text);
-      if (follow) log.scrollTop = log.scrollHeight;
-      if (data.top.length) latest = { step: count, id: data.id, top: data.top };
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        if (generation !== state.generationSeq) return;
-        const seconds = (performance.now() - started) / 1000;
-        $('#gen-meta').textContent = `${count} tokens${count > 1 && seconds > 0 ? ` / ${fmtRate((count - 1) / seconds)} tok/s` : ''}`;
-        if (latest) renderTopK(latest);
-      });
-    });
-    if (!finished) throw new ApiError(-1, '生成の接続が途中で切れました');
-    outcome = count ? `${count} tokens` : '出力なし (最初のトークンで終了しました)';
+    // Drain the full SSE response before B requests the single GPU slot.
+    for (const item of cards) {
+      active = item;
+      outcome = await streamCard(item, settings, chat, Boolean(second), controller.signal);
+    }
+    if (second) outcome = '比較完了';
   } catch (error) {
     if (generation !== state.generationSeq) return;
-    if (error.name === 'AbortError') outcome = `中断しました (${count} tokens)`;
-    else {
-      outcome = '失敗';
+    outcome = controller.signal.aborted ? `中断しました (${active.count} tokens)` : '失敗';
+    if (second && active === cards[0]) cards[1].meta.textContent = '未実行';
+    if (!controller.signal.aborted) {
       errorBox.replaceChildren(errorNotice(error));
-      if (!count && (!chat || !area.value)) {
+      if (active === cards[0] && !active.count && (!chat || !area.value)) {
         turn.remove();
         if (chat) area.value = prompt;
         if (error.status === 422) area.focus();
       }
     }
   } finally {
-    cancelAnimationFrame(frame);
     if (generation === state.generationSeq) {
-      if (latest) renderTopK(latest);
-      delete turn.dataset.busy;
-      meta.textContent = `${ckpt.run_id} / ${ckpt.which} ・ ${outcome}`;
-      $('#gen-meta').textContent = outcome;
+      status.textContent = outcome;
       announce(`生成: ${outcome}`);
       state.gen = null;
       setGenerating(false);
@@ -1381,7 +1439,14 @@ function bindChat() {
       $('#composer').requestSubmit();
     }
   });
-  $('#ckpt-select').addEventListener('change', syncContextLimit);
+  $('#compare-mode').addEventListener('change', () => {
+    const other = state.checkpoints.find((c) => c !== selectedCheckpoint());
+    if (other && comparisonModel() === selectedCheckpoint()) $('#compare-ckpt').value = ckptKey(other);
+    syncContextLimit();
+  });
+  for (const id of ['ckpt-select', 'compare-ckpt']) {
+    $('#' + id).addEventListener('change', syncContextLimit);
+  }
   for (const radio of $$('input[name="mode"]')) {
     radio.addEventListener('change', () => {
       $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
@@ -1489,6 +1554,7 @@ function renderTokens(data) {
 }
 
 async function inspect() {
+  resetBpe();
   tokenRequest?.abort();
   const raw = $('#tok-text').value;
   const text = raw.toWellFormed?.() ?? raw;
@@ -1503,6 +1569,7 @@ async function inspect() {
   const controller = new AbortController();
   tokenRequest = controller;
   try {
+    loadBpe(text, controller.signal);
     const data = await api('/api/tokenizer/inspect', { body: { text }, signal: controller.signal });
     if (controller.signal.aborted) return;
     message.replaceChildren();
@@ -1523,6 +1590,8 @@ async function inspect() {
 function bindTokenizer() {
   const area = $('#tok-text');
   area.addEventListener('input', () => {
+    tokenRequest?.abort();
+    resetBpe();
     clearTimeout(tokenTimer);
     tokenTimer = setTimeout(inspect, 180);
   });
@@ -2084,6 +2153,7 @@ function init() {
   bindChat();
   bindTokenizer();
   bindInspector();
+  bindVisualizations();
   document.addEventListener('keydown', handleEscape);
 
   try {
@@ -2103,6 +2173,172 @@ function init() {
     if (!document.hidden && currentTab() === 'training' && state.job?.status !== 'running') refreshRuns();
   }, 8000);
   addEventListener('focus', () => refreshCheckpoints());
+}
+
+/* ================= 可視化 ================= */
+
+let steps = [];
+let playback = null;
+
+function pauseBpe() {
+  clearInterval(playback);
+  playback = null;
+  $('#bpe-play').textContent = '自動再生';
+}
+
+function resetBpe() {
+  pauseBpe();
+  steps = [];
+  $('#bpe-controls').hidden = true;
+  $('#bpe-message').textContent = '上の入力欄に 256 文字以内のテキストを入力してください。';
+}
+
+async function loadBpe(text, signal) {
+  if (Array.from(text).length > 256) return;
+  const message = $('#bpe-message');
+  message.textContent = 'マージ規則を確認中';
+  try {
+    const data = await api('/api/tokenizer/merges', { body: { text }, signal });
+    if (signal.aborted) return;
+    steps = data.steps;
+    message.textContent = steps.length === 1 ? '適用できるマージ規則がありません。'
+      : steps.at(-1).truncated ? '最初の 119 回のマージを表示しています。' : '';
+    $('#bpe-step').max = steps.length - 1;
+    $('#bpe-step').disabled = $('#bpe-play').disabled = steps.length === 1;
+    $('#bpe-controls').hidden = false;
+    showStep(0);
+  } catch (error) {
+    if (!signal.aborted) message.replaceChildren(errorNotice(error));
+  }
+}
+
+function showStep(index) {
+  const { pair, merged, tokens, count } = steps[index];
+  const end = steps.length - 1;
+  const bytes = encoder.encode($('#tok-text').value).length;
+  $('#bpe-position').textContent = `${index} / ${end}`;
+  $('#bpe-step').value = index;
+  $('#bpe-prev').disabled = index === 0;
+  $('#bpe-next').disabled = index === end;
+  $('#bpe-stats').textContent = `${bytes} バイト → ${count} トークン（${fmtPercent(1 - count / bytes)} 削減）`;
+  $('#bpe-pair').replaceChildren(...(pair
+    ? [h('mark', null, tokenLabel(pair[0])), ' + ', h('mark', null, tokenLabel(pair[1])), ' → ', tokenLabel(merged)]
+    : ['初期状態']));
+  $('#bpe-tokens').replaceChildren(...tokens.map((token) =>
+    h(token === merged ? 'mark' : 'span', { title: token }, tokenLabel(token))));
+  if (index === end) pauseBpe();
+}
+
+let attentionRequest = null;
+let attentionData = null;
+
+function resetAttention() {
+  attentionRequest?.abort();
+  $('#attn-map').replaceChildren();
+  attentionData = null;
+  $('#attn-view').hidden = true;
+  $('#attn-result').hidden = true;
+  $('#attn-message').replaceChildren();
+  $('#attn-run').disabled = false;
+}
+
+async function runAttention(event) {
+  event.preventDefault();
+  resetAttention();
+  const [run_id, which] = $('#attn-ckpt').value.split('/');
+  const controller = attentionRequest = new AbortController();
+  const message = $('#attn-message');
+  $('#attn-run').disabled = true;
+  message.textContent = 'Attention を計算中';
+  try {
+    const body = { run_id, which, text: $('#attn-text').value, max_tokens: 32 };
+    const data = await api('/api/inspect/attention', { body, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    attentionData = data;
+    const options = (length, label) => Array.from({ length }, (_, i) =>
+      h('option', { value: String(i) }, `${label} ${i + 1}`));
+    $('#attn-layer').replaceChildren(...options(data.n_layers, 'レイヤー'));
+    $('#attn-head').replaceChildren(...options(data.n_heads, 'ヘッド'));
+    drawAttention();
+    $('#attn-view').hidden = false;
+    $('#attn-result').hidden = false;
+    message.textContent = `${data.tokens.length} トークン · ${data.n_layers} 層 · ${data.n_heads} ヘッド`;
+  } catch (error) {
+    if (!controller.signal.aborted) message.replaceChildren(errorNotice(error));
+  } finally {
+    if (!controller.signal.aborted) $('#attn-run').disabled = false;
+  }
+}
+
+function drawAttention() {
+  const { tokens, weights } = attentionData;
+  const matrix = weights[$('#attn-layer').value][$('#attn-head').value];
+  const labels = tokens.map(tokenLabel);
+  const size = tokens.length;
+  const unit = Math.min(64, 480 / size);
+  const edge = unit * size;
+  const svg = s('svg', { viewBox: `-82 -82 ${edge + 86} ${edge + 86}`, width: edge + 86,
+    role: 'group', 'aria-label': '因果 Attention の重み' });
+  let current;
+  const cells = matrix.map((row, y) => {
+    const chars = Array.from(labels[y]);
+    const label = chars.length > 6 ? chars.slice(0, 5).join('') + '…' : labels[y];
+    const mid = (y + 0.5) * unit;
+    svg.append(s('text', { x: -6, y: mid, 'dominant-baseline': 'middle', 'text-anchor': 'end' }, label),
+      s('text', { transform: `translate(${mid},-6) rotate(-90)`, 'dominant-baseline': 'middle' }, label));
+    return row.map((value, x) => {
+      const title = `${labels[y]} → ${labels[x]}: ${value.toFixed(3)}`;
+      const masked = x > y;
+      const cell = s('rect', { x: x * unit, y: y * unit, width: unit, height: unit,
+        class: masked ? 'masked' : '', fill: masked ? 'var(--sunken)' : 'var(--accent)',
+        'fill-opacity': masked ? 1 : 0.24 + 0.76 * value,
+        tabindex: -1, role: 'img', 'aria-label': title });
+      const show = () => { $('#attn-value').textContent = `[${y + 1}, ${x + 1}] ${title}`; };
+      cell.addEventListener('pointerenter', show);
+      cell.addEventListener('focus', () => {
+        current.tabIndex = -1;
+        current = cell;
+        cell.tabIndex = 0;
+        show();
+      });
+      cell.addEventListener('click', () => cell.focus());
+      cell.addEventListener('keydown', (event) => {
+        const next = { ArrowRight: cells[y][x + 1], ArrowLeft: cells[y][x - 1],
+          ArrowDown: cells[y + 1]?.[x], ArrowUp: cells[y - 1]?.[x] }[event.key];
+        if (!event.key.startsWith('Arrow')) return;
+        event.preventDefault();
+        next?.focus();
+      });
+      svg.append(cell);
+      return cell;
+    });
+  });
+  current = cells[0][0];
+  current.tabIndex = 0;
+  $('#attn-value').textContent = '[1, 1] ' + current.getAttribute('aria-label');
+  $('#attn-map').replaceChildren(svg);
+}
+
+function bindVisualizations() {
+  $('#attn-form').addEventListener('submit', runAttention);
+  $('#attn-ckpt').addEventListener('change', resetAttention);
+  $('#attn-text').addEventListener('input', resetAttention);
+  for (const id of ['attn-layer', 'attn-head']) $('#' + id).addEventListener('change', drawAttention);
+  const range = $('#bpe-step');
+  const move = (offset) => {
+    pauseBpe();
+    showStep(Number(range.value) + offset);
+  };
+  range.addEventListener('input', () => move(0));
+  $('#bpe-prev').addEventListener('click', () => move(-1));
+  $('#bpe-next').addEventListener('click', () => move(1));
+  $('#bpe-play').addEventListener('click', () => {
+    if (playback) return pauseBpe();
+    if (range.value === range.max) showStep(0);
+    $('#bpe-play').textContent = '一時停止';
+    playback = setInterval(() => showStep(Number(range.value) + 1), 900);
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseBpe(); });
 }
 
 init();

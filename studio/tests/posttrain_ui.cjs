@@ -271,7 +271,90 @@ async function check(browser) {
   await page.reload();
   await page.waitForSelector('.chat-settings .hf-hint');
   assert.match(await page.innerText('.chat-settings .hf-hint'), /--extra hf/);
+  await checkGlossary(page);
   assert.deepEqual(errors, []);
+}
+
+async function checkGlossary(page) {
+  const dialog = page.getByRole('dialog', { name: '用語検索' });
+  const query = page.locator('#glossary-query');
+  const count = page.locator('#glossary-count');
+  const cards = dialog.locator('.glossary-card:visible');
+  const focus = () => page.evaluate(() => document.activeElement.id);
+  const fits = async () => assert(await dialog.evaluate((element) => {
+    const results = element.querySelector('.glossary-results');
+    return document.documentElement.scrollWidth <= innerWidth &&
+      element.scrollWidth <= element.clientWidth && results.scrollWidth <= results.clientWidth;
+  }));
+
+  await page.click('#glossary-open');
+  assert(await dialog.isVisible());
+  assert.equal(await focus(), 'glossary-query');
+  const all = await cards.count();
+  assert(all >= 35 && all <= 40);
+  assert.equal(await count.innerText(), `${all} 件`);
+  await fits();
+
+  for (const keyword of ['GQA', 'Grouped Query Attention', '　ｇＱＡ　 attention  ']) {
+    await query.fill(keyword);
+    assert.equal(await count.innerText(), '1 件');
+    assert.match(await cards.first().innerText(), /GQA/);
+  }
+  await query.fill('選好');
+  assert(await cards.getByRole('heading', { name: '直接選好最適化' }).isVisible());
+  await query.fill('存在しない語');
+  assert.equal(await count.innerText(), '0 件');
+  assert.equal(await cards.count(), 0);
+  assert(await dialog.getByText(/条件に一致する用語が見つかりませんでした/).isVisible());
+  await fits();
+
+  await page.locator('#glossary-close').focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await focus(), 'glossary-clear');
+  await page.keyboard.press('Tab');
+  assert.equal(await focus(), 'glossary-close');
+  await page.click('#glossary-close');
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await focus(), 'glossary-open');
+
+  await page.fill('#prompt', '途中の入力');
+  await page.keyboard.press('Control+k');
+  assert(await dialog.isVisible());
+  assert.equal(await focus(), 'glossary-query');
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await focus(), 'prompt');
+  assert.equal(await page.inputValue('#prompt'), '途中の入力');
+  await page.keyboard.press('/');
+  assert.equal(await dialog.isVisible(), false);
+
+  await page.locator('#tab-chat').focus();
+  await page.keyboard.press('/');
+  assert.equal(await focus(), 'glossary-query');
+  await page.mouse.click(2, 2);
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await focus(), 'tab-chat');
+
+  await page.click('#theme-toggle');
+  await page.keyboard.press('Meta+k');
+  assert(await dialog.isVisible());
+  await page.click('#glossary-clear');
+  assert.equal(await query.inputValue(), '');
+  assert.equal(await cards.count(), all);
+  await page.selectOption('#glossary-category', 'posttrain');
+  const filtered = await cards.count();
+  assert(filtered > 0 && filtered < all);
+  assert((await cards.locator('.badge').allTextContents()).every((label) => label === '事後学習'));
+  await query.fill('GQA');
+  assert.equal(await count.innerText(), '0 件');
+  await page.selectOption('#glossary-category', 'inspector');
+  await fits();
+  await cards.getByRole('button', { name: 'Model Inspector を開く' }).click();
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await focus(), 'tab-inspector');
+  assert(await page.isVisible('#panel-inspector'));
+  assert.equal(new URL(page.url()).hash, '#inspector');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
 async function checkGuide(browser) {

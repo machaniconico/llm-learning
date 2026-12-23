@@ -8,18 +8,39 @@ import additions from '../content/glossary/terms-1b.json'
 import {terms} from '../content/glossary/terms.json'
 import Layout from '../layouts/WorkbenchLayout.astro'
 import {symbols} from '../content/glossary/notation.json'
+import { glossarySearchText } from '../domain/curriculum/glossary-search'
+
+const notationEntries = [...symbols, ...extra.symbols]
+const termDefinitions: Partial<Record<string, string>> = definitions
+const termEntries = [...terms, ...additions.terms.map(term => ({
+  ...term,
+  definition: termDefinitions[term.id],
+}))]
 ---
 <Layout title="記号台帳">
 <div class="eyebrow">M1–M8　/　Reference</div>
 <h1>記号台帳</h1>
 <LlmPipelineMap client:load />
 <p><a href="#diagram-gallery">全図解ギャラリーへ</a></p>
+<form id="reference-search" role="search" aria-labelledby="reference-query-label">
+  <label id="reference-query-label" for="reference-query">記号・用語を検索</label>
+  <div class="reference-search-controls">
+    <input id="reference-query" type="search" placeholder="例：学習率、GQA" autocomplete="off"
+      aria-controls="reference-notation reference-terms" />
+    <button type="reset">クリア</button>
+  </div>
+  <output id="reference-count" for="reference-query" aria-live="polite" aria-atomic="true">
+    記号 {notationEntries.length} 件、用語 {termEntries.length} 件
+  </output>
+</form>
 <h2>テンソルの形状</h2>
 <p>D は軸の数を表します。各ヘッドの行列はバッチ軸を省いて表記します。</p>
-{[...symbols, ...extra.symbols].map(s => (
+<div id="reference-notation">
+<p class="muted" data-reference-empty hidden>条件に一致する記号が見つかりませんでした。別のキーワードや記号で検索してください。</p>
+{notationEntries.map(s => (
   <div data-radius="panel" class="ledger" id={s.id}
     data-testid={s.firstDefinedIn === "M3-ATTN" ? "reference-row" : "reference-row-1b"}
-    data-notation-id={s.id}>
+    data-notation-id={s.id} data-reference-search={glossarySearchText(s)}>
     <div class="ledger-symbol">
       <button class={s.id.toLowerCase()} data-notation-id={s.id}>{s.id}</button>
       <TensorRankGlyph shape={s.shape} />
@@ -31,18 +52,38 @@ import {symbols} from '../content/glossary/notation.json'
     </div>
   </div>
 ))}
+</div>
 <DiagramGallery />
 <h2>用語集</h2>
+<div id="reference-terms">
+<p class="muted" data-reference-empty hidden>条件に一致する用語が見つかりませんでした。別のキーワードや略称で検索してください。</p>
 <dl class="terms">
-  {[...terms,...additions.terms.map(t=>({...t,alias:"",definition:Reflect.get(definitions,t.id)}))].map(term => (
-    <div id={"term-" + term.id}>
-      <dt><strong>{term.ja}</strong>　{term.en}{term.alias && "（" + term.alias + "）"}</dt>
+  {termEntries.map(term => (
+    <div id={"term-" + term.id} data-reference-search={glossarySearchText(term)}>
+      <dt><strong>{term.ja}</strong>　{term.en}{"alias" in term && term.alias && "（" + term.alias + "）"}</dt>
       <dd>{term.definition}</dd>
     </div>
   ))}
 </dl>
+</div>
 </Layout>
 <style>
+  #reference-search {
+    margin-block: 1.5rem;
+    margin-inline: auto;
+    display: grid;
+    gap: 0.5rem;
+  }
+  #reference-query-label { font-weight: 600; }
+  .reference-search-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem;
+  }
+  #reference-query { min-width: 0; }
+  .reference-search-controls :is(input, button) { min-height: 44px; }
+  #reference-count { color: var(--color-ink-muted); font-size: 0.875rem; }
+  [data-reference-search][hidden] { display: none; }
   .terms > div {
     scroll-margin-top: 100px;
     border-top: 1px solid var(--color-border);
@@ -52,6 +93,77 @@ import {symbols} from '../content/glossary/notation.json'
   dd { max-width: 66ch; margin: .25em 0 0; }
 </style>
 <script>
+  import { matchesGlossary } from "../domain/curriculum/glossary-search"
+
+  const form = document.querySelector<HTMLFormElement>("#reference-search")!
+  const query = form.querySelector<HTMLInputElement>("#reference-query")!
+  const output = form.querySelector("output")!
+  const sections = ["#reference-notation", "#reference-terms"].map((selector) => {
+    const section = document.querySelector(selector)!
+    return {
+      rows: section.querySelectorAll<HTMLElement>("[data-reference-search]"),
+      empty: section.querySelector<HTMLElement>("[data-reference-empty]")!,
+    }
+  })
+
+  function filterReference() {
+    const [notationCount, termCount] = sections.map(({ rows, empty }) => {
+      let count = 0
+      for (const row of rows) {
+        row.hidden = !matchesGlossary(row.dataset.referenceSearch ?? "", query.value)
+        if (!row.hidden) count++
+      }
+      empty.hidden = count > 0
+      return count
+    })
+    const count = `記号 ${notationCount} 件、用語 ${termCount} 件`
+    if (output.textContent !== count) output.textContent = count
+  }
+
+  function revealHashTarget(hash = location.hash) {
+    if (!hash) return
+
+    let id: string
+    try {
+      id = decodeURIComponent(hash.slice(1))
+    } catch {
+      return
+    }
+
+    const target = document.getElementById(id)
+    if (!target?.hidden) return
+
+    query.value = ""
+    filterReference()
+    target.scrollIntoView()
+  }
+
+  function filterAndRevealReference() {
+    filterReference()
+    revealHashTarget()
+  }
+
+  form.addEventListener("submit", (event) => event.preventDefault())
+  query.addEventListener("input", filterReference)
+  form.addEventListener("reset", (event) => {
+    event.preventDefault()
+    query.value = ""
+    filterReference()
+    query.focus()
+  })
+  // Clicking the current fragment again does not fire hashchange.
+  document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return
+    const link = event.target.closest("a[href]")
+    if (!(link instanceof HTMLAnchorElement) || !link.hash) return
+    if (link.origin !== location.origin) return
+    if (link.pathname.replace(/\/$/, "") !== location.pathname.replace(/\/$/, "")) return
+    revealHashTarget(link.hash)
+  })
+  window.addEventListener("hashchange", filterAndRevealReference)
+  window.addEventListener("popstate", filterAndRevealReference)
+  window.addEventListener("pageshow", filterAndRevealReference)
+
   const gallery = document.querySelector("#diagram-gallery")!
   const moduleFilter = gallery.querySelector<HTMLSelectElement>("#gallery-module")!
   const sourceFilter = gallery.querySelector<HTMLSelectElement>("#gallery-source")!

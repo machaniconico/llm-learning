@@ -299,6 +299,181 @@ function bindTabs() {
   });
 }
 
+/* ================= 用語検索 ================= */
+
+// 各項目は日本語名、英語名・略称、説明、任意の移動先タブの順。
+const GLOSSARY = {
+  training: [
+    ['事前学習', 'Pretrain / Pretraining', '大量の文章から次のトークンを予測し、モデルに言語のパターンを学ばせる段階です。'],
+    ['コーパス', 'Corpus', '学習や評価に使うために集めた文章のまとまりです。', 'guide'],
+    ['交差エントロピー損失', 'Loss / Cross-Entropy Loss', '次の正解トークンに割り当てた確率が低いほど大きくなる値です。学習ではこの値を小さくします。'],
+    ['アダム W', 'AdamW', '勾配の移動平均を使って重みごとの更新量を調整し、重み減衰を別に適用する最適化手法です。'],
+    ['学習率', 'Learning Rate / LR / Cosine Decay', '重みを一度にどれだけ更新するかを調整する係数です。コサイン減衰では余弦曲線に沿って学習率を下げます。'],
+    ['ウォームアップ', 'Warmup', '学習の最初に、学習率を小さな値から徐々に上げて更新を安定させる方法です。'],
+    ['勾配クリッピング', 'Gradient Clipping', '勾配の大きさが上限を超えたとき、方向を保って縮め、重みが一度に大きく変わるのを防ぎます。'],
+    ['勾配累積', 'Gradient Accumulation / Grad Accum', '複数の小さなバッチで計算した勾配をためてから、一度まとめて重みを更新する方法です。'],
+    ['16 ビット浮動小数点形式', 'BF16 / bfloat16', '32 ビットの浮動小数点数と同じ幅の指数部を持つ 16 ビット形式です。細かい精度を抑えて、扱える数の範囲を保ちます。'],
+    ['PyTorch のモデルコンパイル', 'torch.compile', 'PyTorch がモデルの計算をまとめて最適化する機能です。最初の実行に時間がかかる場合があります。'],
+    ['GPU メモリ', 'VRAM', 'GPU がモデルの重みや計算途中のデータを置くメモリです。容量は扱えるモデルやバッチの大きさに関わります。', 'inspector'],
+  ],
+  tokenizer: [
+    ['バイト対符号化', 'BPE / Byte Pair Encoding', '隣り合う記号のうち頻繁に出る組を繰り返し結合し、トークンの語彙を作る方法です。'],
+    ['トークン', 'Token', '文章をモデルが扱えるように分けた単位です。モデルにはそれぞれのトークンを整数 ID として渡します。'],
+    ['語彙サイズ', 'Vocab Size / Vocabulary Size', 'トークナイザーが区別できるトークン ID の総数です。制御用の特殊トークンも含みます。'],
+  ],
+  inspector: [
+    ['埋め込み', 'Embedding', 'トークン ID を、モデルが計算に使える学習可能な数値ベクトルに変換します。'],
+    ['二乗平均平方根による正規化', 'RMSNorm / Root Mean Square Normalization', '各成分を二乗平均平方根に基づく値で割り、ベクトルの大きさを整える正規化です。'],
+    ['回転位置埋め込み', 'RoPE / Rotary Position Embedding', 'トークンの位置に応じて Query と Key を回転させ、注意機構で相対位置を扱えるようにします。'],
+    ['注意機構', 'Attention', 'Query と Key の一致度に応じて各位置の Value を重み付けし、必要な情報を集める仕組みです。'],
+    ['因果マスク', 'Causal Mask', '次のトークンを予測するとき、その予測位置から見て未来にあたる入力を参照できないようにします。'],
+    ['グループ化クエリ注意', 'GQA / Grouped Query Attention', '複数の Query ヘッドをグループに分け、同じグループのヘッドで Key と Value を共有します。'],
+    ['スケール付き内積注意', 'SDPA / Scaled Dot-Product Attention', 'Query と Key の内積をキー次元の平方根で割り、softmax で得た重みを使って Value を合成します。'],
+    ['スウィグルー', 'SwiGLU / Swish-Gated Linear Unit', '二つの線形変換の結果のうち、片方に SiLU をかけてから要素ごとに掛け合わせ、情報の通し方を調整します。'],
+    ['残差接続', 'Residual Connection', '層の出力にその層へ入る前の入力を足し、情報や勾配をモデルの深い部分まで伝えやすくします。'],
+    ['重み共有', 'Weight Tying', '入力の埋め込みと出力の語彙スコア計算で同じ重み行列を使い、学習するパラメータ数を減らします。'],
+  ],
+  posttrain: [
+    ['教師あり微調整', 'SFT / Supervised Fine-Tuning', '事前学習済みモデルを指示と模範回答の例で学習させ、指示に沿った応答を出せるようにします。'],
+    ['アシスタント応答の損失マスク', 'Assistant Loss Masking', '会話全体を文脈として入力し、アシスタントの回答部分だけを損失の計算対象にする方法です。'],
+    ['低ランク適応', 'LoRA / Low-Rank Adaptation', '元の重みを固定し、小さな行列の積で表した重みの差分だけを学習する微調整手法です。'],
+    ['アダプターマージ', 'Adapter Merge', 'LoRA が学んだ差分を元の重みに足し込み、一つのモデルの重みとしてまとめる操作です。'],
+    ['直接選好最適化', 'DPO / Direct Preference Optimization', '同じ指示への好ましい回答と好ましくない回答を比べ、参照モデルを基準に好ましい回答をより選ぶように学習します。'],
+    ['参照モデル', 'Reference Model', '選好学習などで、更新中のモデルが回答の確率をどれだけ変えたか比べるための固定モデルです。'],
+    ['選好のスコア差', 'Margin', '好ましい回答と好ましくない回答に学習が付けたスコアの差です。正なら好ましい回答を高く評価しています。'],
+    ['グループ相対方策最適化・検証可能報酬による強化学習', 'GRPO / Group Relative Policy Optimization / RLVR / Reinforcement Learning with Verifiable Rewards', 'GRPO は同じ問題への複数の回答の報酬を比べて学習します。RLVR では正誤判定などで検証できる結果を報酬に使います。'],
+    ['KL ペナルティ', 'KL Penalty / Kullback-Leibler Divergence', '学習中のモデルと参照モデルの確率分布のずれに応じて罰則を加え、出力の傾向が離れすぎるのを抑えます。'],
+    ['ハギングフェイス', 'Hugging Face / PEFT / safetensors', 'モデルやアダプターを共有する基盤です。PEFT は LoRA などを扱うライブラリ、safetensors は重みを保存する形式です。', 'chat'],
+  ],
+  chat: [
+    ['KV キャッシュ', 'KV Cache / Key-Value Cache', '生成済みトークンの Key と Value を保持し、次のトークンを生成するたびに計算し直す手間を省きます。'],
+    ['パープレキシティ', 'Perplexity / PPL', 'トークンあたりの平均交差エントロピーを指数にした値です。同じデータとトークナイザーなら、低いほど正解を予測できています。', 'training'],
+    ['温度', 'Temperature', '候補のスコアを温度で割って選ばれやすさを調整します。温度が低いほど上位の候補に確率が集中し、0 では最上位を選びます。'],
+    ['上位 K 件のサンプリング', 'Top-K', '次のトークンを選ぶとき、確率が高い順に K 個だけを候補に残す方法です。'],
+    ['累積確率によるサンプリング', 'Top-P / Nucleus Sampling', '確率が高い順に足し、累積確率が P 以上になる最小の候補集合から次のトークンを選びます。'],
+    ['繰り返しペナルティ', 'Repetition Penalty', 'すでに出たトークンのスコアを下げ、同じ表現が繰り返されにくくなるよう調整します。'],
+  ],
+};
+
+function bindGlossary() {
+  const trigger = $('#glossary-open');
+  const dialog = $('#glossary-dialog');
+  const query = $('#glossary-query');
+  const category = $('#glossary-category');
+  const count = $('#glossary-count');
+  const empty = $('#glossary-empty');
+  const list = $('#glossary-list');
+  const results = $('.glossary-results', dialog);
+  let opener;
+
+  const normalize = (value) => value.normalize('NFKC').toLowerCase();
+  const cards = Object.entries(GLOSSARY).flatMap(([group, terms]) => {
+    const label = [...category.options].find((option) => option.value === group).text;
+    return terms.map(([ja, en, definition, tab = group === 'posttrain' ? 'training' : group]) => {
+      const tabLabel = $(`#tab-${tab}`).textContent.trim();
+      const card = h('li', { class: 'glossary-card' },
+        h('h3', null, ja),
+        h('p', { class: 'hint' }, en),
+        h('span', { class: 'badge' }, label),
+        h('p', null, definition),
+        h('button', {
+          class: 'btn btn-quiet', type: 'button',
+          onclick: () => {
+            dialog.close();
+            selectTab(tab, true);
+          },
+        }, `${tabLabel} を開く`),
+      );
+      return { group, card, searchable: normalize([ja, en, definition].join(' ')) };
+    });
+  });
+  list.append(...cards.map(({ card }) => card));
+
+  function filter() {
+    const words = normalize(query.value).trim().split(/\s+/u);
+    let hits = 0;
+    for (const { group, card, searchable } of cards) {
+      card.hidden = (category.value !== '' && category.value !== group) ||
+        !words.every((word) => searchable.includes(word));
+      if (!card.hidden) hits++;
+    }
+    const message = `${hits} 件`;
+    if (count.textContent !== message) count.textContent = message;
+    empty.hidden = hits > 0;
+    results.scrollTop = 0;
+  }
+
+  function open(from) {
+    if (dialog.open) return;
+    opener = from instanceof HTMLElement && from !== document.body ? from : trigger;
+    dialog.showModal();
+    query.focus();
+    query.select();
+  }
+
+  function close() {
+    dialog.close();
+    (opener?.isConnected ? opener : trigger).focus({ preventScroll: true });
+  }
+
+  trigger.addEventListener('click', () => open(trigger));
+  $('#glossary-close').addEventListener('click', close);
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    close();
+  });
+
+  // カードや入力欄から背景へのドラッグでは閉じない。
+  const onBackdrop = (event) => {
+    if (event.target !== dialog) return false;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  };
+  let pressedBackdrop = false;
+  dialog.addEventListener('pointerdown', (event) => { pressedBackdrop = onBackdrop(event); });
+  dialog.addEventListener('click', (event) => {
+    if (pressedBackdrop && onBackdrop(event)) close();
+    pressedBackdrop = false;
+  });
+
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (event.key !== 'Tab' || event.defaultPrevented) return;
+    const controls = $$('button, input, select', dialog).filter((control) => control.getClientRects().length);
+    const edge = event.shiftKey ? controls[0] : controls.at(-1);
+    if (document.activeElement !== edge) return;
+    event.preventDefault();
+    (event.shiftKey ? controls.at(-1) : controls[0]).focus();
+  });
+
+  query.addEventListener('input', filter);
+  category.addEventListener('change', filter);
+  $('#glossary-clear').addEventListener('click', () => {
+    query.value = '';
+    category.value = '';
+    filter();
+    query.focus();
+  });
+  filter();
+
+  document.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+    const target = event.target;
+    const editing = target instanceof HTMLElement &&
+      (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'));
+    const command = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
+    const slash = !event.ctrlKey && !event.metaKey && event.key === '/' && !editing;
+    if (!command && (!slash || dialog.open)) return;
+    event.preventDefault();
+    if (dialog.open) query.focus();
+    else open(document.activeElement);
+  });
+}
+
 /* ================= グラフ ================= */
 
 function niceTicks(min, max, count = 4) {
@@ -2130,7 +2305,8 @@ function bindInspector() {
 
 /** Escape: 生成中なら中断、そうでなければ表示中のタブの入力や通知を消す。学習は停止しない。 */
 function handleEscape(event) {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      $('#glossary-dialog').open) return;
   if (state.gen) {
     event.preventDefault();
     state.gen.abort();
@@ -2166,6 +2342,7 @@ function init() {
     store.set('slm-theme', theme);
   });
   bindTabs();
+  bindGlossary();
   bindGuide();
   const initial = location.hash.slice(1);
   selectTab(TABS.includes(initial) ? initial : 'training');

@@ -246,6 +246,72 @@ kbd {
 .badge[data-ok="false"] { color: var(--muted); }
 .masthead-actions { display: flex; gap: 4px; margin-left: auto; }
 
+#glossary-open kbd { white-space: nowrap; }
+
+@media (max-width: 768px) {
+  #glossary-open { min-height: 44px; padding-inline: 8px; }
+  #glossary-open kbd { display: none; }
+}
+
+@media (max-width: 440px) {
+  #glossary-open { width: 44px; padding: 0; }
+  #glossary-open span { display: none; }
+}
+
+/* ---------- 用語検索 ---------- */
+
+html:has(#glossary-dialog[open]) { overflow: hidden; }
+
+#glossary-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-height: min(760px, calc(100dvh - 24px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+}
+#glossary-dialog[open] { display: flex; flex-direction: column; }
+#glossary-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+
+.glossary-controls {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.glossary-heading, .glossary-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.glossary-heading { justify-content: space-between; }
+.glossary-heading h2 { font-size: 1.15rem; }
+.glossary-filters { align-items: end; }
+.glossary-filters .field { flex: 1; }
+#glossary-dialog :is(input, select, .btn) { min-height: 44px; }
+#glossary-query { font-size: 1rem; }
+#glossary-close { width: 44px; }
+.glossary-results {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px;
+}
+#glossary-list { display: grid; gap: 8px; }
+.glossary-card {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.glossary-card h3 { font-size: 1rem; font-weight: 700; }
+.glossary-card .badge { color: var(--muted); font-family: inherit; }
+.glossary-card .btn { text-align: start; white-space: normal; }
+#glossary-empty { color: var(--muted); }
+
 .tabs {
   display: flex;
   gap: 4px;

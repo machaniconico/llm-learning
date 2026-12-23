@@ -31,6 +31,7 @@
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.500z"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17v.5"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2M20 20v-4h-4"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
@@ -49,6 +50,11 @@
       <li class="badge">GPU を確認中</li>
     </ul>
     <div class="masthead-actions">
+      <button type="button" class="btn btn-quiet" id="glossary-open" aria-label="用語検索"
+              aria-haspopup="dialog" aria-controls="glossary-dialog" aria-keyshortcuts="Control+k Meta+k /">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <span>用語検索</span><kbd aria-hidden="true">Ctrl+K</kbd>
+      </button>
       <a class="btn btn-quiet" href="/docs" target="_blank" rel="noopener">API<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
       <button type="button" class="btn btn-quiet btn-icon" id="theme-toggle" aria-pressed="false" aria-label="ライトテーマ">
         <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
@@ -535,6 +541,40 @@
       </div>
     </section>
   </main>
+
+  <dialog id="glossary-dialog" aria-labelledby="glossary-title">
+    <div class="glossary-controls">
+      <div class="glossary-heading">
+        <h2 id="glossary-title">用語検索</h2>
+        <button type="button" class="btn btn-quiet btn-icon" id="glossary-close" aria-label="閉じる">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <label class="field" for="glossary-query">
+        <span>キーワード</span>
+        <input type="search" id="glossary-query" placeholder="例：GQA、選好" autocomplete="off" autofocus>
+      </label>
+      <div class="glossary-filters">
+        <label class="field" for="glossary-category">
+          <span>カテゴリ</span>
+          <select id="glossary-category">
+            <option value="">すべて</option>
+            <option value="training">基礎・学習</option>
+            <option value="tokenizer">トークナイザー</option>
+            <option value="inspector">モデル構造</option>
+            <option value="posttrain">事後学習</option>
+            <option value="chat">推論・評価</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-quiet" id="glossary-clear">クリア</button>
+      </div>
+      <p class="hint" id="glossary-count" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+    <div class="glossary-results">
+      <p id="glossary-empty" hidden>条件に一致する用語が見つかりませんでした。別のキーワードを試すか、カテゴリを「すべて」に戻してください。</p>
+      <ul id="glossary-list"></ul>
+    </div>
+  </dialog>
 
   <p class="visually-hidden" id="announce" role="status"></p>
 </body>

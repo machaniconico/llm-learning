@@ -13,6 +13,23 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
 
 
+class DataPrepareConfig(Settings):
+    name: Literal[
+        "tinystories-en",
+        "wiki-ja",
+        "bilingual-mix",
+        "sft-demo",
+        "dpo-demo",
+        "grpo-demo",
+    ] = "tinystories-en"
+    max_docs: int = Field(default=5000, ge=1, le=200000)
+    max_bytes: int = Field(default=50_000_000, ge=1024, le=500_000_000)
+
+
+class TokenizerTrainConfig(Settings):
+    vocab_size: int = Field(default=8192, ge=262, le=65536)
+
+
 class ModelConfig(Settings):
     vocab_size: PositiveInt = 8192
     d_model: PositiveInt = 384

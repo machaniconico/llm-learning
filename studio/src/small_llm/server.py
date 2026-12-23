@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +18,7 @@ from starlette.types import Receive, Scope, Send
 from .config import (
     DATA,
     RUNS,
+    DataPrepareConfig,
     DPOConfig,
     GenerateConfig,
     GRPOConfig,
@@ -27,14 +28,22 @@ from .config import (
     RunID,
     Settings,
     SFTConfig,
+    TokenizerTrainConfig,
     TrainConfig,
     Which,
 )
+from .data import build_data, json_lines, prepare, read_split
 from .generate import generate, prompt_ids
 from .hf_generate import load_hf_adapter, stream_hf
 from .lora import merge_adapter_run
 from .model import device_name, environment, inspect_attention
-from .tokenizer import TOKENIZER, inspect_text, load_tokenizer, trace_bpe_merges
+from .tokenizer import (
+    TOKENIZER,
+    fingerprint,
+    inspect_text,
+    load_tokenizer,
+    trace_bpe_merges,
+)
 from .train_dpo import dpo
 from .train_grpo import grpo
 from .train_hf import chat_ids, hf_modules, hf_sft
@@ -180,11 +189,12 @@ def checkpoints() -> list[dict]:
                     "run_id": path.parent.name,
                     "which": path.stem,
                     "step": state["step"],
+                    "posttrained": "source" in state["train_config"],
                     "config": state["model_config"],
                 }
             )
             del state
-        except (FileNotFoundError, ValueError):
+        except (OSError, ValueError, TypeError):
             continue
     return items
 
@@ -240,12 +250,62 @@ def hf_adapters() -> dict:
         available = True
     except RuntimeError:
         available = False
-    adapters = sorted(
+    return {"available": available, "adapters": hf_adapter_runs()}
+
+
+def hf_adapter_runs() -> list[str]:
+    return sorted(
         path.parent.name
         for path in RUNS.glob("*/adapter")
         if listed_artifact(path) and all((path / name).is_file() for name in HF_FILES)
     )
-    return {"available": available, "adapters": adapters}
+
+
+def corpus_status() -> dict:
+    path = DATA / "corpus.jsonl"
+    try:
+        confined(path, DATA)
+        docs = 0
+        for docs, row in json_lines(path):
+            if not isinstance(row.get("text"), str) or not row["text"].strip():
+                raise ValueError("invalid document")
+        return {"ready": docs > 0, "docs": docs, "bytes": path.stat().st_size}
+    except (HTTPException, OSError, ValueError, RecursionError):
+        return {"ready": False, "docs": 0, "bytes": 0}
+
+
+def tokenizer_status() -> dict:
+    result = {"ready": False, "vocab_size": None, "train_tokens": 0, "val_tokens": 0}
+    try:
+        confined(TOKENIZER, DATA)
+        tok = load_tokenizer()
+        result["vocab_size"] = tok.get_vocab_size()
+        identity = fingerprint(tok)
+        for split in ("train", "val"):
+            path = DATA / f"{split}.bin"
+            confined(path, DATA)
+            confined(path.with_suffix(".json"), DATA)
+            result[f"{split}_tokens"] = len(read_split(path, 0, identity))
+        result["ready"] = True
+    except Exception:
+        # Tokenizer.from_str also raises plain Exception on malformed JSON.
+        logger.debug("Tokenizer or splits unavailable", exc_info=True)
+    return result
+
+
+@app.get("/api/workspace/status")
+def workspace_status() -> dict:
+    return {
+        "corpus": corpus_status(),
+        "demos": {
+            name: (DATA / f"{name}-demo.jsonl").is_file()
+            for name in ("sft", "dpo", "grpo")
+        },
+        "tokenizer": tokenizer_status(),
+        "checkpoints_count": len(checkpoints()),
+        "lora_count": len(lora_adapters()),
+        "hf_count": len(hf_adapter_runs()),
+    }
 
 
 @app.post("/api/lora/merge")
@@ -284,26 +344,38 @@ def start(cfg: TrainConfig | SFTConfig | DPOConfig | GRPOConfig | HFSFTConfig) -
         require_hf()
         if not cfg.model.is_dir():
             raise HTTPException(422, "expected a model directory under data/hf-models/")
-    acquire()
+
+    def train(stop: threading.Event) -> None:
+        if isinstance(cfg, SFTConfig):
+            sft(cfg, stop)
+        elif isinstance(cfg, DPOConfig):
+            dpo(cfg, stop)
+        elif isinstance(cfg, GRPOConfig):
+            grpo(cfg, stop)
+        elif isinstance(cfg, HFSFTConfig):
+            hf_sft(cfg, stop)
+        else:
+            pretrain(cfg, stop)
+
+    return launch(cfg.run_id, train)
+
+
+def launch(
+    run_id: str, task: Callable[[threading.Event], object], *, stoppable: bool = True
+) -> dict:
     job_id = uuid4().hex
-    stop = signals[job_id] = threading.Event()
-    job = jobs[job_id] = {"job_id": job_id, "run_id": cfg.run_id, "status": "running"}
+    stop = threading.Event()
+    acquire()
+    if stoppable:
+        signals[job_id] = stop
+    job = jobs[job_id] = {"job_id": job_id, "run_id": run_id, "status": "running"}
 
     def worker() -> None:
         try:
-            if isinstance(cfg, SFTConfig):
-                sft(cfg, stop)
-            elif isinstance(cfg, DPOConfig):
-                dpo(cfg, stop)
-            elif isinstance(cfg, GRPOConfig):
-                grpo(cfg, stop)
-            elif isinstance(cfg, HFSFTConfig):
-                hf_sft(cfg, stop)
-            else:
-                pretrain(cfg, stop)
+            task(stop)
             job["status"] = "stopped" if stop.is_set() else "completed"
         except Exception as exc:
-            logger.exception("Training job %s failed", job_id)
+            logger.exception("Job %s failed", job_id)
             job.update(status="failed", error=str(exc))
         finally:
             signals.pop(job_id, None)
@@ -317,6 +389,33 @@ def start(cfg: TrainConfig | SFTConfig | DPOConfig | GRPOConfig | HFSFTConfig) -
         gpu.release()
         raise
     return job.copy()
+
+
+@app.post("/api/jobs/data")
+def start_data(cfg: DataPrepareConfig) -> dict:
+    if cfg.name.endswith("-demo"):
+        confined(DATA / f"{cfg.name}.jsonl", DATA)
+    else:
+        confined(DATA / "corpus.tmp", DATA)
+        confined(DATA / "corpus.jsonl", DATA)
+    return launch(
+        "data",
+        lambda _: prepare(cfg.name, cfg.max_docs, cfg.max_bytes),
+        stoppable=False,
+    )
+
+
+@app.post("/api/jobs/tokenizer")
+def start_tokenizer(cfg: TokenizerTrainConfig) -> dict:
+    corpus = DATA / "corpus.jsonl"
+    confined(corpus, DATA)
+    if not corpus.is_file():
+        raise HTTPException(422, "prepare data/corpus.jsonl first")
+    confined(TOKENIZER, DATA)
+    for split in ("train", "val"):
+        for suffix in ("bin", "json"):
+            confined(DATA / f"{split}.{suffix}", DATA)
+    return launch("tokenizer", lambda _: build_data(cfg.vocab_size), stoppable=False)
 
 
 @app.post("/api/jobs/pretrain")

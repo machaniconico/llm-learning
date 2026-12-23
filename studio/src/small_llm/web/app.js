@@ -4,7 +4,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const TABS = ['training', 'chat', 'tokenizer', 'inspector'];
+const TABS = ['training', 'chat', 'tokenizer', 'inspector', 'guide'];
 const RUN_ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const FALLBACK_VRAM = 32 * 1024 ** 3;
 
@@ -279,6 +279,7 @@ function selectTab(name, focus = false) {
     if (active && focus) tab.focus();
   }
   if (name !== 'tokenizer') pauseBpe();
+  if (name === 'guide') refreshGuide();
   history.replaceState(null, '', `#${name}`);
 }
 
@@ -671,12 +672,15 @@ function showNoRuns() {
   const box = $('#run-empty');
   box.hidden = false;
   if ($('.empty', box)) return;
-  box.replaceChildren(emptyState('まだ Run がありません', 'studio/ で次の手順を実行します。手順 1・2 の後は、起動フォームからも学習できます。', {
+  box.replaceChildren(emptyState('まだ Run がありません', 'ガイドから画面操作で学習を始められます。コマンドを使う場合は studio/ で次の順に実行します。', {
     commands: [CMD.data, CMD.tokenizer, CMD.pretrain],
-    actions: h('button', { type: 'button', class: 'btn to-form', onclick: () => {
-      $('#job-form').scrollIntoView({ block: 'nearest' });
-      $('#f-run_id').focus();
-    } }, icon('play'), '起動フォームへ'),
+    actions: [
+      h('button', { class: 'btn btn-primary', onclick: () => selectTab('guide', true) }, '0から構築ガイドを見る'),
+      h('button', { type: 'button', class: 'btn to-form', onclick: () => {
+        $('#job-form').scrollIntoView({ block: 'nearest' });
+        $('#f-run_id').focus();
+      } }, icon('play'), '起動フォームへ'),
+    ],
   }));
 }
 
@@ -725,6 +729,7 @@ function saveJob() {
 
 function renderJob() {
   const job = state.job;
+  if (currentTab() === 'guide') syncGuideControls();
   const box = $('#job');
   box.hidden = !job;
   if (!job) {
@@ -760,6 +765,10 @@ function renderProgress() {
   if (!job || !bar) return;
   bar.hidden = job.run_id !== state.runId;
   const step = Math.min(job.max_steps, state.rows.at(-1)?.step ?? 0);
+  if (job.kind === 'pretrain') {
+    const progress = job.run_id === state.runId ? ` · ${step} / ${job.max_steps} steps` : '';
+    $('#guide-progress').textContent = `${job.run_id} · ${(STATUS[job.status] ?? STATUS.lost)[1]}${progress} ${job.error ?? ''}`;
+  }
   bar.setAttribute('aria-valuenow', String(step));
   bar.firstChild.style.transform = `scaleX(${step / job.max_steps})`;
 }
@@ -819,7 +828,8 @@ async function pollJob() {
     return;
   }
   if (job.status !== 'failed' && state.runId === job.run_id) selectRun(job.run_id);
-  refreshCheckpoints();
+  if (currentTab() === 'guide') refreshGuide();
+  else refreshCheckpoints();
 }
 
 function renderPresetCards() {
@@ -948,6 +958,18 @@ function readJobForm() {
   return { kind, body, errors };
 }
 
+async function startTraining(kind, body) {
+  const result = await api(`/api/jobs/${kind}`, { body });
+  state.job = { ...result, kind, max_steps: body.max_steps, attached: false };
+  saveJob();
+  renderJob();
+  if (result.status === 'running') pollJob();
+  else {
+    await refreshRuns();
+    await refreshCheckpoints();
+  }
+}
+
 async function submitJob(event) {
   event.preventDefault();
   clearFormErrors();
@@ -958,11 +980,7 @@ async function submitJob(event) {
   button.setAttribute('aria-busy', 'true');
   $('span', button).textContent = '起動中';
   try {
-    const result = await api(`/api/jobs/${kind}`, { body });
-    state.job = { ...result, kind, max_steps: body.max_steps, attached: false };
-    saveJob();
-    renderJob();
-    pollJob();
+    await startTraining(kind, body);
     $('#job').scrollIntoView({ block: 'nearest' });
   } catch (error) {
     const fields = error.fields ?? {};
@@ -1388,6 +1406,7 @@ async function generate(event) {
       active = item;
       outcome = await streamCard(item, settings, chat, Boolean(second), controller.signal);
     }
+    store.set('slm-observed', ckptKey(ckpt));
     if (second) outcome = '比較完了';
   } catch (error) {
     if (generation !== state.generationSeq) return;
@@ -2147,6 +2166,7 @@ function init() {
     store.set('slm-theme', theme);
   });
   bindTabs();
+  bindGuide();
   const initial = location.hash.slice(1);
   selectTab(TABS.includes(initial) ? initial : 'training');
   bindTraining();
@@ -2163,7 +2183,7 @@ function init() {
 
   loadEnv();
   refreshRuns();
-  refreshCheckpoints();
+  if (currentTab() !== 'guide') refreshCheckpoints();
   if (state.job) {
     renderJob();
     pollJob();
@@ -2172,7 +2192,7 @@ function init() {
   setInterval(() => {
     if (!document.hidden && currentTab() === 'training' && state.job?.status !== 'running') refreshRuns();
   }, 8000);
-  addEventListener('focus', () => refreshCheckpoints());
+  addEventListener('focus', () => currentTab() === 'guide' ? refreshGuide() : refreshCheckpoints());
 }
 
 /* ================= 可視化 ================= */
@@ -2254,6 +2274,7 @@ async function runAttention(event) {
     const body = { run_id, which, text: $('#attn-text').value, max_tokens: 32 };
     const data = await api('/api/inspect/attention', { body, signal: controller.signal });
     if (controller.signal.aborted) return;
+    store.set('slm-observed', $('#attn-ckpt').value);
     attentionData = data;
     const options = (length, label) => Array.from({ length }, (_, i) =>
       h('option', { value: String(i) }, `${label} ${i + 1}`));
@@ -2339,6 +2360,226 @@ function bindVisualizations() {
     playback = setInterval(() => showStep(Number(range.value) + 1), 900);
   });
   document.addEventListener('visibilitychange', () => { if (document.hidden) pauseBpe(); });
+}
+
+/* ================= 0から構築 ================= */
+
+const guide = { step: 1, workspace: null, busy: false, sequence: 0 };
+const guideSteps = ['コーパス準備', 'トークナイザー学習', '事前学習', '事後学習', '対話・比較・観察'];
+
+function showGuideStep(step) {
+  guide.step = step;
+  for (const [i, button] of $$('#guide-steps button').entries()) {
+    const active = i + 1 === step;
+    if (active) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+    $(`#guide-${i + 1}`).hidden = !active;
+  }
+  syncGuideControls();
+}
+
+function syncGuideControls() {
+  const busy = guide.busy || state.job?.status === 'running';
+  const data = guide.workspace;
+  const length = presetConfig($('#guide-preset').value).context_len;
+  const tooShort = Math.min(data?.tokenizer.train_tokens, data?.tokenizer.val_tokens) <= length;
+  const needs = [
+    '',
+    data?.corpus.ready ? '' : '工程 1 でデモ以外のコーパスを準備してください。',
+    !data?.tokenizer.ready ? '工程 2 でトークナイザーを学習してください。'
+      : tooShort ? `学習・検証の両方に ${fmtInt(length + 1)} トークン以上必要です。工程 1 で件数を増やし、工程 2 をやり直してください。` : '',
+    $('#guide-source').value ? '' : '工程 3 でチェックポイントを保存してください。',
+  ];
+  $('#guide-requirement').textContent = state.job?.status === 'running'
+    ? `${state.job.run_id} を実行中です。終了後に次の処理を開始できます。` : needs[guide.step - 1] || '';
+  $('#guide-data button').disabled = busy;
+  $('#guide-tokenizer button').disabled = busy || Boolean(needs[1]);
+  $('#guide-pretrain button').disabled = busy || Boolean(needs[2]);
+  for (const button of $$('.guide-methods button')) button.disabled = busy || Boolean(needs[3]);
+}
+
+function nextRunId(baseId) {
+  const used = new Set([...state.runs, ...state.checkpoints.map((c) => c.run_id)]);
+  let id = baseId;
+  for (let n = 2; used.has(id); n++) id = `${baseId}-${n}`;
+  return id;
+}
+
+async function refreshGuide() {
+  const sequence = ++guide.sequence;
+  const summary = $('#guide-summary');
+  try {
+    const [data] = await Promise.all([api('/api/workspace/status'), refreshCheckpoints()]);
+    if (sequence !== guide.sequence) return;
+    const { corpus, tokenizer, checkpoints_count, lora_count, hf_count } = data;
+    const models = state.checkpoints.filter((c) => c.which !== 'HF');
+    const done = [corpus.ready, tokenizer.ready, checkpoints_count > 0,
+      models.some((c) => c.posttrained) || lora_count > 0 || hf_count > 0,
+      state.checkpoints.some((c) => ckptKey(c) === store.get('slm-observed'))];
+    const next = done.indexOf(false);
+    $$('#guide-steps small').forEach((label, i) => {
+      label.textContent = done[i] ? '完了' : i === next ? '次のステップ' : '未着手';
+    });
+    summary.textContent = [
+      corpus.ready ? `${fmtInt(corpus.docs)} 件（${fmtBytes(corpus.bytes)}）` : 'コーパス未準備',
+      tokenizer.ready ? `語彙 ${fmtInt(tokenizer.vocab_size)} · 学習 ${fmtInt(tokenizer.train_tokens)} / 検証 ${fmtInt(tokenizer.val_tokens)} トークン` : '辞書未準備',
+      `チェックポイント ${checkpoints_count} 件`,
+    ].join(' · ');
+    const source = $('#guide-source');
+    const previous = source.value;
+    source.replaceChildren(...models.map((c) => h('option', { value: ckptKey(c) }, `${c.run_id} / ${c.which} (step ${c.step})`)));
+    if (models.length) {
+      const preferred = models.find((c) => ckptKey(c) === previous)
+        ?? models.find((c) => c.run_id === state.runId && c.which === 'latest')
+        ?? models.find((c) => c.which === 'latest') ?? models[0];
+      source.value = ckptKey(preferred);
+    }
+    source.disabled = !models.length;
+    $('#guide-1 [data-step]').hidden = !corpus.ready;
+    for (const button of $$('#guide-2 .btn:not(.btn-primary)')) button.hidden = !tokenizer.ready;
+    $('#guide-3 [data-step]').hidden = !models.length;
+    if (!$('#guide-run').dataset.dirty) $('#guide-run').value = nextRunId('pretrain');
+    const first = !guide.workspace;
+    guide.workspace = data;
+    showGuideStep(first && !guide.chosen ? (next < 0 ? 5 : next + 1) : guide.step);
+  } catch (error) {
+    if (sequence === guide.sequence) summary.textContent = `準備状況を更新してください（${error.message}）`;
+  }
+}
+
+function configurePosttraining(method, source) {
+  const form = $('#job-form');
+  form.reset();
+  for (const input of $$('[data-dirty]', form)) delete input.dataset.dirty;
+  form.elements.kind.value = method === 'lora' ? 'sft' : method;
+  form.elements.lora.checked = method === 'lora';
+  syncJobKind();
+  const [run, which] = source.split('/');
+  form.elements.source.value = run;
+  form.elements.source_which.value = which;
+  form.elements.run_id.value = nextRunId(method);
+  form.elements.source.dataset.dirty = '1';
+  form.elements.run_id.dataset.dirty = '1';
+  selectTab('training', true);
+  $('#f-source').focus();
+  form.scrollIntoView({ block: 'start' });
+}
+
+async function guideJob(kind, body, method) {
+  if (guide.busy) return;
+  const source = $('#guide-source').value;
+  const message = $('#guide-message');
+  const label = { data: body.name, tokenizer: 'トークナイザー学習', pretrain: '事前学習' }[kind];
+  guide.busy = true;
+  syncGuideControls();
+  message.textContent = `${label} を実行中`;
+  try {
+    if (kind === 'pretrain') {
+      await startTraining(kind, body);
+      message.textContent = '';
+      if (state.job?.status !== 'running') await refreshGuide();
+      return;
+    }
+    let job = await api(`/api/jobs/${kind}`, { body });
+    while (job.status === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      job = await api(`/api/jobs/${encodeURIComponent(job.job_id)}`);
+    }
+    if (job.status !== 'completed') throw new Error(job.error || '処理を完了できませんでした');
+    message.textContent = `${label} が完了しました。`;
+    await refreshGuide();
+    if (method && currentTab() === 'guide' && guide.step === 4) configurePosttraining(method, source);
+  } catch (error) {
+    message.replaceChildren(errorNotice(error));
+  } finally {
+    guide.busy = false;
+    syncGuideControls();
+  }
+}
+
+function openGuideTool(tool) {
+  selectTab(tool === 'compare' ? 'chat' : tool, true);
+  if (tool === 'inspector') {
+    $('#attention').scrollIntoView();
+    if (!$('#attn-ckpt').disabled) $('#attn-ckpt').focus();
+  } else if (tool === 'tokenizer') {
+    $('#tok-text').value ||= 'Once upon a time';
+    inspect();
+    $('#tok-text').focus();
+  } else if (currentTab() === 'chat' && !state.gen) {
+    const models = state.checkpoints.filter((c) => c.which === 'latest');
+    const before = models.find((c) => !c.posttrained);
+    const after = models.find((c) => c.posttrained);
+    if (tool === 'compare' && before && after) {
+      $('#ckpt-select').value = ckptKey(before);
+      $('#compare-ckpt').value = ckptKey(after);
+    }
+    $('#compare-mode').checked = tool === 'compare';
+    $('#compare-mode').dispatchEvent(new Event('change'));
+  }
+}
+
+function bindGuide() {
+  guideSteps.forEach((name, i) => {
+    $('#guide-steps').append(h('button', { class: 'btn', 'data-step': i + 1, 'aria-controls': `guide-${i + 1}` },
+      h('b', null, `0${i + 1}`), name, h('small', null, '確認中')));
+  });
+  for (const button of $$('#panel-guide [data-step]')) button.addEventListener('click', () => {
+    guide.chosen = true;
+    showGuideStep(Number(button.dataset.step));
+    $(`#guide-${guide.step} h3`).focus();
+  });
+  for (const button of $$('#panel-guide [data-open]')) button.addEventListener('click', () => openGuideTool(button.dataset.open));
+  $('#guide-refresh').addEventListener('click', refreshGuide);
+  const dataset = $('#guide-dataset');
+  const describe = () => {
+    const demo = dataset.value.endsWith('-demo');
+    $('#guide-docs').disabled = demo;
+    $('#guide-description').textContent = {
+      'tinystories-en': '平易な英語で、物語の続きを生成する練習に向いています。',
+      'wiki-ja': '日本語の百科事典です。長い記事が多いため、少ない件数から試せます。',
+      'bilingual-mix': '英語の物語と日本語の記事を交互に読み、両言語の表現を学びます。',
+      'sft-demo': '質問とお手本の回答を組み合わせた会話です。',
+      'dpo-demo': '同じ質問に対する良い回答と悪い回答のペアです。',
+      'grpo-demo': '正解を自動判定できる計算問題です。',
+    }[dataset.value] + (demo ? ' 工程 4 専用の 4 件です。コーパスは作りません。' : ' 初回はネット接続が必要です。既存のコーパスを置き換えます。');
+  };
+  dataset.addEventListener('change', describe);
+  describe();
+  for (const name of Object.keys(FALLBACK_PRESETS)) {
+    const { total, trainBytes } = breakdown(presetConfig(name));
+    $('#guide-preset').append(h('option', { value: name }, `${name} / ${fmtCount(total)} / ${fmtBytes(trainBytes)}`));
+  }
+  $('#guide-preset').addEventListener('change', syncGuideControls);
+  $('#guide-run').addEventListener('input', (event) => { event.target.dataset.dirty = '1'; });
+  const forms = {
+    data: () => ({ name: dataset.value, max_docs: $('#guide-docs').disabled ? 5000 : $('#guide-docs').valueAsNumber }),
+    tokenizer: () => ({ vocab_size: $('#guide-vocab').valueAsNumber }),
+    pretrain: () => ({
+      run_id: $('#guide-run').value, preset: $('#guide-preset').value,
+      batch_size: $('#guide-batch').valueAsNumber, max_steps: $('#guide-max').valueAsNumber,
+      compile: $('#guide-compile').checked,
+    }),
+  };
+  for (const [kind, read] of Object.entries(forms)) {
+    $(`#guide-${kind}`).addEventListener('submit', (event) => {
+      event.preventDefault();
+      guideJob(kind, read());
+    });
+  }
+  for (const [name, text] of [
+    ['SFT', '質問に対するお手本の回答をまねて、指示に沿った会話の形を覚えます。'],
+    ['LoRA', '元の重みを固定し、小さな追加パラメータだけを学習してメモリを節約します。学習後は元のモデルにマージして使います。'],
+    ['DPO', '同じ質問への良い回答と悪い回答を比べ、良い方を選びやすく調整します。'],
+    ['GRPO', '自分で複数の回答を作り、正解判定の報酬を比べて、よりよい答え方を学びます。'],
+  ]) {
+    const method = name.toLowerCase();
+    const demo = method === 'lora' ? 'sft' : method;
+    $('.guide-methods').append(h('article', { class: 'panel stack' }, h('h4', null, name), h('p', null, text),
+      h('button', { class: 'btn', 'data-method': method, onclick: () => guideJob('data', { name: `${demo}-demo` }, method) },
+        'デモデータを準備して Training Monitor のフォームへ設定')));
+  }
+  showGuideStep(1);
 }
 
 init();

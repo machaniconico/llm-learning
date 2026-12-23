@@ -274,7 +274,127 @@ async function check(browser) {
   assert.deepEqual(errors, []);
 }
 
+async function checkGuide(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  const workspace = {
+    corpus: { ready: false, docs: 0, bytes: 0 },
+    tokenizer: { ready: false, vocab_size: null, train_tokens: 0, val_tokens: 0 },
+    demos: { sft: false, dpo: false, grpo: false },
+    checkpoints_count: 0, lora_count: 0, hf_count: 0,
+  };
+  const checkpoints = [];
+  const requests = [];
+  const replies = {
+    '/api/workspace/status': workspace, '/api/checkpoints': checkpoints,
+    '/api/runs': [], '/api/lora/adapters': [], '/api/hf/adapters': { available: false, adapters: [] },
+  };
+  await page.route('**/*', (route) => {
+    const request = route.request();
+    const { host, pathname } = new URL(request.url());
+    if (host !== 'studio.test') return route.fulfill({ contentType: 'text/css', body: '' });
+    if (!pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname) });
+    }
+    if (pathname.startsWith('/api/jobs/')) {
+      if (request.method() === 'POST') {
+        const body = request.postDataJSON();
+        requests.push([pathname, body]);
+        return route.fulfill({ json: { job_id: String(requests.length), status: 'running', run_id: body.run_id } });
+      }
+      const [url, body] = requests[Number(pathname.split('/').at(-1)) - 1];
+      if (body.name === 'wiki-ja') workspace.corpus = { ready: true, docs: 123, bytes: 123456 };
+      if (url.endsWith('/tokenizer')) workspace.tokenizer = {
+        ready: true, vocab_size: body.vocab_size, train_tokens: 5000, val_tokens: 1000,
+      };
+      if (url.endsWith('/pretrain')) {
+        checkpoints.push({ run_id: body.run_id, which: 'latest', step: 200, config: { context_len: 512 } });
+        checkpoints.push({ run_id: 'pretrain-2', which: 'latest', step: 200, config: { context_len: 512 } });
+        workspace.checkpoints_count = checkpoints.length;
+      }
+      return route.fulfill({ json: { status: 'completed' } });
+    }
+    return route.fulfill({ json: replies[pathname] ?? {} });
+  });
+  await page.goto('http://studio.test/');
+  assert(await page.isVisible('#panel-training'));
+  await page.click('#tab-guide');
+  assert.equal(new URL(page.url()).hash, '#guide');
+  const steps = page.locator('#guide-steps button');
+  const fits = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const progress = async (index) => {
+    await steps.nth(index).getByText('次のステップ').waitFor();
+    assert.equal(await steps.count(), 5);
+    assert.deepEqual(await steps.locator('small').allTextContents(),
+      Array.from({ length: 5 }, (_, i) => i < index ? '完了' : i === index ? '次のステップ' : '未着手'));
+    await steps.nth(index).click();
+    await fits();
+  };
+  await progress(0);
+  await page.selectOption('#guide-dataset', 'wiki-ja');
+  await page.fill('#guide-docs', '123');
+  await page.click('#guide-data button');
+  await progress(1);
+  assert.deepEqual(requests[0], ['/api/jobs/data', { name: 'wiki-ja', max_docs: 123 }]);
+  await page.fill('#guide-vocab', '261');
+  assert(await page.locator('#guide-vocab').evaluate((input) => input.validity.rangeUnderflow));
+  await page.fill('#guide-vocab', '262');
+  assert(await page.locator('#guide-vocab').evaluate((input) => input.validity.valid));
+  await page.fill('#guide-vocab', '4096');
+  await page.click('#guide-tokenizer button');
+  await progress(2);
+  assert.deepEqual(requests[1], ['/api/jobs/tokenizer', { vocab_size: 4096 }]);
+  await page.fill('#guide-run', 'first');
+  await page.fill('#guide-max', '200');
+  await page.click('#guide-pretrain button');
+  await progress(3);
+  assert.deepEqual(requests[2], ['/api/jobs/pretrain', {
+    run_id: 'first', preset: 'nano', max_steps: 200, batch_size: 4, compile: false,
+  }]);
+  await page.click('#theme-toggle');
+  for (const method of ['sft', 'lora', 'dpo', 'grpo']) {
+    await page.click(`[data-method="${method}"]`);
+    await page.waitForSelector('#panel-training');
+    const kind = method === 'lora' ? 'sft' : method;
+    assert.deepEqual(requests.at(-1), ['/api/jobs/data', { name: `${kind}-demo` }]);
+    assert.equal(await page.inputValue('input[name=kind]:checked'), kind);
+    assert.equal(await page.isChecked('[name=lora]'), method === 'lora');
+    assert.equal(await page.inputValue('#f-source'), 'first');
+    assert.equal(await page.inputValue('#f-dataset'), `data/${kind}-demo.jsonl`);
+    assert.equal(await page.inputValue('#f-run_id'), method);
+    await page.click('#tab-guide');
+  }
+  await page.selectOption('#guide-source', 'pretrain-2/latest');
+  await page.click('[data-method="sft"]');
+  await page.waitForSelector('#panel-training');
+  assert.equal(await page.inputValue('#f-source'), 'pretrain-2');
+  await page.check('[name=lora]');
+  assert.equal(await page.inputValue('#f-source'), 'pretrain-2');
+  await page.uncheck('[name=lora]');
+  assert.equal(await page.inputValue('#f-source'), 'pretrain-2');
+  await page.click('#tab-guide');
+  workspace.lora_count = 1;
+  await page.click('#guide-refresh');
+  await progress(4);
+  await page.click('[data-open=compare]');
+  assert(await page.isChecked('#compare-mode'));
+  await page.goto('http://studio.test/#guide');
+  await page.reload();
+  await page.waitForSelector('#guide-5:not([hidden])');
+  await fits();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await steps.first().click();
+  await fits();
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { await check(browser); } finally { await browser.close(); }
+  try { await check(browser); await checkGuide(browser); } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

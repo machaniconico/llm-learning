@@ -61,12 +61,103 @@
     <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Chat &amp; Playground</button>
     <button type="button" role="tab" id="tab-tokenizer" aria-controls="panel-tokenizer" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-token"/></svg>Tokenizer Lab</button>
     <button type="button" role="tab" id="tab-inspector" aria-controls="panel-inspector" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Model Inspector</button>
+    <button type="button" role="tab" id="tab-guide" aria-controls="panel-guide" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>0から構築</button>
   </nav>
 
   <div class="offline" id="offline" hidden></div>
 
   <main id="main" tabindex="-1">
     <noscript><p class="notice notice-error">この画面の操作には JavaScript が必要です。</p></noscript>
+
+    <section role="tabpanel" id="panel-guide" aria-labelledby="tab-guide" hidden>
+      <div class="guide-layout">
+        <div class="stack">
+          <h2>小型 LLM を作る</h2>
+          <nav id="guide-steps" aria-label="構築の進捗"></nav>
+          <button class="btn btn-quiet" id="guide-refresh">準備状況を更新</button>
+        </div>
+        <div class="panel stack guide-detail">
+          <p id="guide-summary" role="status">準備状況を確認中</p>
+          <section class="stack" id="guide-1">
+            <h3 tabindex="-1">学習テキストを集める</h3>
+            <p>LLM は大量の文章から「次に来る言葉」の統計パターンを学びます。学習に使う文章の集まりをコーパスと呼びます。</p>
+            <p>初めてなら英語の短い物語を集めた TinyStories で、5 分コースを試しましょう。まずは 5,000 件が目安です。所要時間は回線と GPU によって変わります。</p>
+            <form id="guide-data" class="stack">
+              <div class="field-row">
+                <label class="field"><span>データセット</span>
+                  <select id="guide-dataset" aria-describedby="guide-description">
+                    <option value="tinystories-en">TinyStories（英語）</option>
+                    <option value="wiki-ja">Wikipedia（日本語）</option>
+                    <option value="bilingual-mix">日英ミックス</option>
+                    <option value="sft-demo">SFT デモ</option>
+                    <option value="dpo-demo">DPO デモ</option>
+                    <option value="grpo-demo">GRPO デモ</option>
+                  </select>
+                </label>
+                <label class="field"><span>ドキュメント上限（件）</span>
+                  <input id="guide-docs" type="number" min="1" max="200000" value="5000" required>
+                </label>
+              </div>
+              <p class="hint" id="guide-description" role="status"></p>
+              <button class="btn btn-primary">データを準備する</button>
+            </form>
+            <button class="btn" data-step="2" hidden>次へ進む（トークナイザー学習）</button>
+          </section>
+          <section class="stack" id="guide-2" hidden>
+            <h3 tabindex="-1">言葉を数値 ID に変換する辞書を作る</h3>
+            <p>ニューラルネットは文章を数値の列として読みます。文章を分けた単位がトークンで、辞書で割り当てた番号がトークン ID です。</p>
+            <p>Byte-Level BPE はバイトを出発点に、よく隣り合うペアを段階的に結合します。初めて見る言葉もバイトに戻して表せるので、未知語を出さずに列を短くできます。</p>
+            <form id="guide-tokenizer" class="stack">
+              <label class="field"><span>語彙サイズ（小型モデルの目安は 4,096〜8,192）</span>
+                <input id="guide-vocab" type="number" min="262" max="65536" value="8192" required>
+              </label>
+              <p class="hint">実際の語彙数は文章量によって少なくなります。辞書を作り直すと、以前の辞書で学習したモデルは使えなくなることがあります。</p>
+              <button class="btn btn-primary">トークナイザーを学習する</button>
+            </form>
+            <button class="btn" data-open="tokenizer" hidden>Tokenizer Lab で BPE マージ過程を見る</button>
+            <button class="btn" data-step="3" hidden>次へ進む（事前学習）</button>
+          </section>
+          <section class="stack" id="guide-3" hidden>
+            <h3 tabindex="-1">事前学習で言葉の続きを予測する</h3>
+            <p>Pretrain ではランダムな重みから始め、次のトークンを当てる訓練を繰り返します。まずは nano で 200〜300 ステップ。予測のずれを示す Loss が下がるにつれ、生成例が文章らしくなるか観察しましょう。</p>
+            <form id="guide-pretrain" class="stack">
+              <label class="field"><span>プリセット / パラメータ数 / 学習用 VRAM の目安</span><select id="guide-preset"></select></label>
+              <p class="hint">重み・勾配・Adam の合計です。活性値や一時領域も必要です。メモリ不足ならバッチサイズ（一度に読む系列数）を減らしましょう。慣れたら small や medium も試せます。</p>
+              <label class="field"><span>Run ID（新しい実験名、半角英数字・ハイフン・下線）</span>
+                <input id="guide-run" required maxlength="80" pattern="[a-zA-Z0-9_\-]{1,80}" value="pretrain">
+              </label>
+              <div class="field-row">
+                <label class="field"><span>最大ステップ数</span><input type="number" id="guide-max" required min="1" value="300"></label>
+                <label class="field"><span>バッチサイズ</span><input type="number" id="guide-batch" required min="1" value="4"></label>
+              </div>
+              <label class="check"><input type="checkbox" id="guide-compile">torch.compile を使う（初回起動に時間がかかります）</label>
+              <button class="btn btn-primary">事前学習を開始する</button>
+            </form>
+            <p id="guide-progress" role="status"></p>
+            <button class="btn" data-open="training">Training Monitor で Loss 曲線を見る</button>
+            <button class="btn" data-step="4" hidden>次へ進む（事後学習）</button>
+          </section>
+          <section class="stack" id="guide-4" hidden>
+            <h3 tabindex="-1">指示に従う対話モデルに仕上げる</h3>
+            <p>最初は SFT で質問と回答の形を教えましょう。デモは各 4 件で、学習の流れを試せます。方式を選ぶと Training Monitor の入力を初期化して設定します。内容を確認し「学習を開始」を押してください。</p>
+            <label class="field"><span>元にするチェックポイント</span><select id="guide-source"></select></label>
+            <div class="guide-methods"></div>
+            <button class="btn" data-step="5">対話・比較を試す</button>
+          </section>
+          <section class="stack" id="guide-5" hidden>
+            <h3 tabindex="-1">モデルを動かして中身を観察する</h3>
+            <p>事前学習後は「続き書き」、SFT 後は「SFT チャット」で試しましょう。比較モードでは Pretrain と DPO 後に同じ質問を送り、回答の違いを並べて読めます。</p>
+            <button class="btn" data-open="chat">Chat &amp; Playground を開く（通常）</button>
+            <button class="btn" data-open="compare">Chat &amp; Playground を開く（比較モード）</button>
+            <p>Attention ヒートマップで、各トークンがどの言葉に注目したかを調べます。層やヘッドを切り替えて、注目の分布を比べましょう。</p>
+            <button class="btn" data-open="inspector">Model Inspector で Attention ヒートマップを開く</button>
+            <button class="btn" data-open="tokenizer">Tokenizer Lab を開く</button>
+          </section>
+          <p class="hint" id="guide-requirement"></p>
+          <div id="guide-message" role="status"></div>
+        </div>
+      </div>
+    </section>
 
     <!-- Training Monitor -->
     <section role="tabpanel" id="panel-training" aria-labelledby="tab-training">

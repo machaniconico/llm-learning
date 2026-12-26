@@ -21,16 +21,27 @@ DEMO = [
 ]
 
 
-def json_lines(path: Path) -> Iterator[tuple[int, dict]]:
-    with path.open(encoding="utf-8") as f:
-        for line_no, line in enumerate(f, 1):
-            try:
-                row = json.loads(line)
-                if type(row) is not dict:
-                    raise ValueError("expected object")
-            except ValueError as exc:
-                raise ValueError(f"{path} line {line_no}: {exc}") from exc
-            yield line_no, row
+class JsonLineError(ValueError):
+    def __init__(self, path: Path, line: int, cause: Exception):
+        super().__init__(f"{path} line {line}: {cause}")
+        self.line = line
+
+
+def json_lines(
+    path: Path, stream: Iterable[bytes] | None = None
+) -> Iterator[tuple[int, dict]]:
+    if stream is None:
+        with path.open("rb") as f:
+            yield from json_lines(path, f)
+        return
+    for line_no, line in enumerate(stream, 1):
+        try:
+            row = json.loads(line.decode("utf-8"))
+            if type(row) is not dict:
+                raise ValueError("expected object")
+        except (ValueError, RecursionError) as exc:
+            raise JsonLineError(path, line_no, exc) from exc
+        yield line_no, row
 
 
 def documents(name: str, source: Path | None) -> Iterator[str]:

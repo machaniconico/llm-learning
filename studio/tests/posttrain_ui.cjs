@@ -450,7 +450,7 @@ async function checkGuide(browser) {
     assert.equal(await page.inputValue('#f-source'), 'first');
     assert.equal(await page.inputValue('#f-dataset'), `data/${kind}-demo.jsonl`);
     assert.equal(await page.inputValue('#f-run_id'), method);
-    await page.click('#tab-guide');
+    await Promise.all([page.waitForResponse('**/api/checkpoints'), page.click('#tab-guide')]);
   }
   await page.selectOption('#guide-source', 'pretrain-2/latest');
   await page.click('[data-method="sft"]');
@@ -473,6 +473,197 @@ async function checkGuide(browser) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await steps.first().click();
   await fits();
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function checkKit(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const models = [];
+  const adapters = [];
+  const generations = [];
+  let ready = false;
+  let attempts = 0;
+  let reads = 0;
+  let finishPrepare;
+  const report = () => ({
+    ready, datasets: Object.fromEntries(['sft', 'dpo', 'grpo'].map((kind) => {
+      const size = kind === 'sft' ? 36 : 24;
+      const samples = [1, 2].map((n) => ({
+        messages: [{ content: '<img src=x>' }, { content: '回答' + n }],
+        prompt: '問題' + n, answer: '2', chosen: 'はい', rejected: 'いいえ',
+      }));
+      return [kind, { state: ready ? 'ready' : 'missing', count: ready ? size : 0,
+        expected_count: size, path: `data/${kind}-kit.jsonl`, samples: ready ? samples : [] }];
+    })),
+  });
+  await page.route('**/*', (route) => {
+    const request = route.request();
+    const { host, pathname } = new URL(request.url());
+    if (host !== 'studio.test') return route.abort();
+    if (!pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname) });
+    }
+    if (pathname === '/api/kit/status') reads++;
+    if (pathname === '/api/kit/prepare') {
+      attempts++;
+      if (attempts === 1) return route.abort();
+      if (attempts < 4) return route.fulfill({ status: 409, json: { detail: attempts === 2 ? 'GPU busy' : 'invalid kit' } });
+      ready = true;
+      if (attempts === 4) return new Promise((resolve) => {
+        finishPrepare = () => resolve(route.fulfill({ json: report() }));
+      });
+      return route.fulfill({ json: report() });
+    }
+    if (pathname.startsWith('/api/jobs/')) return route.fulfill({ status: 409, json: { detail: 'GPU busy' } });
+    if (pathname === '/api/generate/stream') {
+      generations.push(request.postDataJSON());
+      return route.fulfill({ contentType: 'text/event-stream',
+        body: 'event: token\ndata: {"id":3,"text":"応答","top":[]}\n\nevent: done\ndata: {}\n\n' });
+    }
+    const replies = {
+      '/api/kit/status': report(), '/api/checkpoints': models, '/api/runs': [],
+      '/api/hf/adapters': { available: true, adapters: ['hf'] }, '/api/lora/adapters': adapters,
+      '/api/workspace/status': { corpus: { ready: false }, tokenizer: { ready: false },
+        checkpoints_count: models.length, hf_count: 1, lora_count: adapters.length },
+    };
+    return route.fulfill({ json: replies[pathname] ?? {} });
+  });
+  await page.goto('http://studio.test/#guide');
+  await page.click('#guide-steps [data-step="4"]');
+  await page.getByText(/未作成/).first().waitFor();
+  assert.equal(await page.locator('#kit-questions button:disabled').count(), 5);
+  assert(await page.isDisabled('[data-course=sft]'));
+  const prior = reads;
+  for (const text of ['API に接続', 'GPU は使用中', 'uv run llm kit prepare --force']) {
+    await page.click('#kit-prepare');
+    await page.locator('#kit-error').getByText(text, { exact: false }).first().waitFor();
+  }
+  assert.equal(reads, prior + 3);
+  await Promise.all([page.waitForRequest('**/api/kit/prepare'), page.click('#kit-prepare')]);
+  assert(await page.isDisabled('#kit-prepare'));
+  assert.equal(await page.getAttribute('#kit-data', 'aria-busy'), 'true');
+  await page.evaluate(() => document.querySelector('#kit-prepare').click());
+  finishPrepare();
+  const preview = page.locator('#kit-preview-sft summary');
+  await preview.press('Enter');
+  assert.equal(await page.locator('#kit-preview-sft p:visible').count(), 2);
+  assert.equal(await page.locator('#kit-data img').count(), 0);
+  assert((await preview.evaluate((el) => getComputedStyle(el).outlineStyle)) !== 'none');
+  for (let theme = 0; theme < 2; theme++) {
+    for (const [width, height] of [[375, 812], [812, 375], [1280, 900]]) {
+      await page.setViewportSize({ width, height });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert(await page.locator('#kit button:visible, #kit summary').evaluateAll((els) => els.every((el) =>
+        el.offsetHeight >= 44 && el.offsetWidth >= 44)));
+    }
+    await page.click('#theme-toggle');
+  }
+  const model = (run_id, which, mtime_ms, posttrained = true) =>
+    ({ run_id, which, mtime_ms, posttrained, step: 1, config: { context_len: 512 } });
+  models.push(model('other', 'latest', 100, false), model('pretrain', 'best', 1, false));
+  adapters.push('kit-lora');
+  ready = false;
+  await page.click('#guide-refresh');
+  await page.locator('#kit-source-sft').getByText(/pretrain\/best/).waitFor();
+  await page.getByText(/未作成/).first().waitFor();
+  assert(await page.isDisabled('[data-course=dpo]'));
+  assert(await page.isDisabled('[data-course=grpo]'));
+  assert.equal(await page.locator('#kit-questions button:disabled').count(), 5);
+  await page.click('#kit-merge');
+  assert.equal(await page.inputValue('#adapter-run'), 'kit-lora');
+  assert.equal(await page.inputValue('#merge-id'), 'kit-sft');
+  await page.click('#tab-guide');
+  for (const [method, run, source, which] of [
+    ['lora', 'kit-lora-2', 'pretrain', 'best'], ['sft', 'kit-sft-2', 'pretrain', 'best'],
+    ['dpo', 'kit-dpo', 'kit-sft-2', 'latest'], ['grpo', 'kit-grpo', 'kit-dpo', 'best'],
+  ]) {
+    const kind = method === 'lora' ? 'sft' : method;
+    await page.locator('#kit-source-' + kind).filter({ hasText: source + '/' + which }).waitFor();
+    await page.locator('[data-course=' + method + ']').press('Enter');
+    await page.waitForSelector('#f-source:focus');
+    assert.equal(await page.inputValue('#f-dataset'), `data/${kind}-kit.jsonl`);
+    if (method === 'lora') {
+      await page.uncheck('[name=lora]');
+      await page.check('[name=lora]');
+    }
+    const [request] = await Promise.all([page.waitForRequest('**/api/jobs/' + kind), page.click('#job-submit')]);
+    const body = request.postDataJSON();
+    assert.equal(body.dataset, `data/${kind}-kit.jsonl`);
+    assert.equal(body.run_id, run);
+    assert.equal(body.source, source);
+    assert.equal(body.source_which, which);
+    assert.equal(body.batch_size, kind === 'grpo' ? 1 : 2);
+    assert.equal(body.max_steps, kind === 'grpo' ? 30 : 50);
+    assert.equal(body.lr, kind === 'sft' ? 5e-5 : 5e-6);
+    if (kind !== 'sft') {
+      assert.equal(body.reference, source);
+      assert.equal(body.reference_which, which);
+    }
+    if (method === 'lora') {
+      assert.deepEqual(body.lora, { rank: 8, alpha: 16, dropout: 0 });
+      assert.equal(attempts, 5);
+      models.push(model('kit-sft', 'latest', 2));
+    }
+    if (method === 'sft') models.push(model(run, 'best', 200), model(run, 'latest', 3));
+    if (method === 'dpo') {
+      assert.equal(body.beta, 0.1);
+      models.push(model(run, 'best', 4));
+    }
+    if (method === 'grpo') {
+      assert.equal(body.max_new_tokens, 12);
+      assert.equal(body.group_size, 4);
+      models.push(model(run, 'latest', 5), model('other-sft', 'latest', 500));
+    }
+    await Promise.all([page.waitForResponse('**/api/checkpoints'), page.click('#tab-guide')]);
+  }
+  await page.locator('#kit-pair').filter({ hasText: 'kit-grpo/latest' }).waitFor();
+  const chip = page.locator('#kit-questions button').last();
+  const question = await chip.innerText();
+  await chip.press('Enter');
+  await page.waitForSelector('#prompt:focus');
+  assert(await page.isChecked('#compare-mode'));
+  assert(await page.isChecked('[name=mode][value=chat]'));
+  assert.equal(await page.inputValue('#prompt'), question);
+  await page.click('#gen-send');
+  await page.locator('.comparison .turn-text').nth(1).filter({ hasText: '応答' }).waitFor();
+  assert.deepEqual(generations.map((b) => [b.run_id, b.which, b.prompt, b.chat]),
+    [['pretrain', 'best', question, true], ['kit-grpo', 'latest', question, true]]);
+  models.splice(0, models.length, model('old', 'latest', 1, false), model('new', 'best', 2, false), model('custom', 'best', 3));
+  await page.click('#tab-guide');
+  await page.locator('#kit-pair').filter({ hasText: 'new/best → custom/best' }).waitFor();
+
+  models.splice(0, models.length, model('pretrain', 'latest', 1, false), model('ja', 'latest', 2, false), model('custom', 'best', 3));
+  await page.click('#guide-refresh');
+  await page.locator('#kit-pair').filter({ hasText: 'pretrain/latest → custom/best' }).waitFor();
+  await page.locator('#kit-status').getByText('3 種類の教材を準備済みです。').waitFor();
+  await page.selectOption('#guide-source', 'ja/latest');
+  assert.match(await page.textContent('#kit-source-sft'), /ja\/latest/);
+  assert.match(await page.textContent('#kit-pair'), /^ja\/latest → custom\/best/);
+
+  let finishStatus;
+  const pendingStatus = new Promise((resolve) => { finishStatus = resolve; });
+  await page.route('**/api/kit/status', async (route) => {
+    await pendingStatus;
+    await route.fulfill({ json: report() });
+  }, { times: 1 });
+  const preparesBeforeFocus = attempts;
+  await Promise.all([
+    page.waitForRequest('**/api/kit/status'),
+    page.evaluate(() => window.dispatchEvent(new Event('focus'))),
+  ]);
+  try {
+    await page.click('[data-course=sft]');
+    await page.waitForSelector('#f-source:focus');
+    assert.equal(await page.inputValue('#f-source'), 'ja');
+    assert.equal(await page.inputValue('#f-source_which'), 'latest');
+    assert.equal(attempts, preparesBeforeFocus);
+  } finally {
+    finishStatus();
+  }
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -581,5 +772,5 @@ async function checkExport(browser) {
 
 (async () => {
   const browser = await chromium.launch();
-  try { await check(browser); await checkGuide(browser); await checkExport(browser); } finally { await browser.close(); }
+  try { await check(browser); await checkGuide(browser); await checkExport(browser); await checkKit(browser); } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

@@ -15,6 +15,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
+from . import kit, paths
 from .config import (
     DATA,
     RUNS,
@@ -25,6 +26,7 @@ from .config import (
     GRPOConfig,
     HFGenerateConfig,
     HFSFTConfig,
+    KitPrepareConfig,
     PreferenceConfig,
     RunID,
     Settings,
@@ -100,12 +102,9 @@ def acquire() -> None:
 
 def confined(path: Path, root: Path) -> Path:
     try:
-        resolved = path.resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise HTTPException(422, f"invalid path under {root}/") from exc
-    if resolved == root.absolute() or not resolved.is_relative_to(root.absolute()):
-        raise HTTPException(422, f"expected path under {root}/")
-    return resolved
+        return paths.confined(path, root)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def check_tree(path: Path, root: Path) -> None:
@@ -216,6 +215,7 @@ def checkpoints() -> list[dict]:
                 {
                     "run_id": path.parent.name,
                     "which": path.stem,
+                    "mtime_ms": path.stat().st_mtime_ns // 1_000_000,
                     "step": state["step"],
                     "posttrained": "source" in state["train_config"],
                     "config": state["model_config"],
@@ -334,6 +334,22 @@ def workspace_status() -> dict:
         "lora_count": len(lora_adapters()),
         "hf_count": len(hf_adapter_runs()),
     }
+
+
+@app.get("/api/kit/status")
+def kit_status() -> dict:
+    return kit.status()
+
+
+@app.post("/api/kit/prepare")
+def prepare_kit(body: KitPrepareConfig | None = None) -> dict:
+    with gpu_slot():
+        try:
+            return kit.prepare(body.force if body else False)
+        except kit.InvalidDataset as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, "kit I/O failure") from exc
 
 
 @app.post("/api/lora/merge")

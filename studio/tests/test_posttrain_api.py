@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -220,6 +221,7 @@ def test_exclusion_stop(client, monkeypatch, first):
     try:
         for url, body in [
             ("/api/jobs/pretrain", {}),
+            ("/api/kit/prepare", {}),
             ("/api/jobs/sft", {"lora": {}}),
             ("/api/jobs/dpo", {}),
             ("/api/jobs/grpo", {}),
@@ -456,3 +458,233 @@ def test_active_request_blocks_training(client, corpus, monkeypatch, operation):
             finish.set()
         assert future.result().status_code == 200
     assert not server.gpu.locked()
+
+
+KIT_STATUS = "/api/kit/status"
+KIT_PREPARE = "/api/kit/prepare"
+
+
+def test_kit_offline(client):
+    from small_llm.data import dpo_pairs, grpo_problems, json_lines
+    from small_llm.tokenizer import EOS, train_tokenizer
+    from small_llm.train_grpo import reward
+    from small_llm.train_sft import encode_chat
+
+    runner = CliRunner()
+    empty = client.get(KIT_STATUS).json()
+    assert not empty["ready"] and not Path("data").exists()
+    assert all(
+        d["state"] == "missing" and d["count"] == 0 for d in empty["datasets"].values()
+    )
+    assert json.loads(runner.invoke(cli.app, ["kit", "status"]).stdout) == empty
+    assert not Path("data").exists()
+    report = client.post(KIT_PREPARE).json()
+    assert report["ready"] and not Path("runs").exists()
+    assert json.loads(runner.invoke(cli.app, ["kit", "prepare"]).stdout) == report
+    tok = train_tokenizer([], 262)
+    for kind, count in {"sft": 36, "dpo": 24, "grpo": 24}.items():
+        path = Path(f"data/{kind}-kit.jsonl")
+        rows = [row for _, row in json_lines(path)]
+        assert len(rows) == count
+        assert report["datasets"][kind] == {
+            "path": str(path),
+            "state": "ready",
+            "count": count,
+            "expected_count": count,
+            "samples": rows[:2],
+            "error": None,
+        }
+        assert len(list(json_lines(prepare(f"{kind}-demo")))) == 4
+        if kind == "sft":
+            for row in rows:
+                messages = row["messages"]
+                assert [m["role"] for m in messages] == ["user", "assistant"]
+                _, labels = encode_chat(tok, messages, 512)
+                assert labels[labels != -100].tolist() == [
+                    *tok.encode(messages[1]["content"]).ids,
+                    EOS,
+                ]
+        elif kind == "dpo":
+            assert len(dpo_pairs(path, tok, 512)) == count
+        else:
+            assert len(grpo_problems(path, tok, 512, 12)) == count
+            for row in rows:
+                answer = row["answer"]
+                assert "数字だけ" in row["prompt"] and answer.isdecimal()
+                wide = answer.translate(
+                    str.maketrans("0123456789", "０１２３４５６７８９")
+                )
+                assert reward(answer, answer) == reward(f" {wide} ", answer) == 1
+                assert (
+                    reward(str(int(answer) + 1), answer)
+                    == reward(answer + "です", answer)
+                    == 0
+                )
+    path = Path("data/sft-kit.jsonl")
+    custom = path.read_text().replace("おはよう", "Hello")
+    path.write_text(custom)
+    stamp = path.stat().st_mtime_ns
+    assert client.post(KIT_PREPARE, json={"force": False}).json()["ready"]
+    assert path.read_text() == custom and path.stat().st_mtime_ns == stamp
+    assert client.post(KIT_PREPARE, json={"force": True}).json() == report
+
+
+@pytest.mark.parametrize(
+    "bad", [b"{", b"\xff", b"[]", b'{"messages":null}', b'{"messages":[{},{}]}', b""]
+)
+def test_kit_recovery(client, bad):
+    Path("data").mkdir()
+    path = Path("data/sft-kit.jsonl")
+    path.write_bytes(bad)
+    report = client.get(KIT_STATUS).json()
+    invalid = report["datasets"]["sft"]
+    assert (
+        invalid["state"] == "invalid"
+        and invalid["count"] is None
+        and not invalid["samples"]
+    )
+    if bad:
+        assert invalid["error"]["line"] == 1
+    runner = CliRunner()
+    check = runner.invoke(cli.app, ["kit", "status"])
+    assert check.exit_code == 0 and json.loads(check.stdout) == report
+    assert client.post(KIT_PREPARE).status_code == 409
+    conflict = runner.invoke(cli.app, ["kit", "prepare"])
+    assert conflict.exit_code != 0 and "--force" in conflict.stderr
+    assert path.read_bytes() == bad and list(path.parent.iterdir()) == [path]
+    restored = runner.invoke(cli.app, ["kit", "prepare", "--force"])
+    assert restored.exit_code == 0 and json.loads(restored.stdout)["ready"]
+
+
+def test_kit_paths(client):
+    for body in [
+        {"path": "../bad"},
+        {"path": str(Path("data").absolute())},
+        {"force": 1},
+        {"force": "true"},
+    ]:
+        assert client.post(KIT_PREPARE, json=body).status_code == 422
+    root = Path("data")
+    other = Path("other")
+    other.mkdir()
+    root.symlink_to(other)
+    assert client.post(KIT_PREPARE, json={"force": True}).status_code == 422
+    assert not list(other.iterdir())
+    root.unlink()
+    root.mkdir()
+    target = root / "grpo-kit.jsonl"
+    for dest in [root / "local", other / "out", other / "broken"]:
+        if dest.name != "broken":
+            dest.write_text("keep")
+        target.symlink_to(dest.absolute())
+        assert client.get(KIT_STATUS).json()["datasets"]["grpo"]["state"] == "unsafe"
+        assert client.post(KIT_PREPARE, json={"force": True}).status_code == 422
+        assert not (root / "sft-kit.jsonl").exists()
+        if dest.exists():
+            assert dest.read_text() == "keep"
+        target.unlink()
+    os.mkfifo(target)
+    assert client.post(KIT_PREPARE, json={"force": True}).status_code == 422
+
+
+def test_kit_partial_publish(client, monkeypatch):
+    link = os.link
+
+    def fail_second(src, dst, **kwargs):
+        if dst == "dpo-kit.jsonl":
+            raise OSError("disk full")
+        link(src, dst, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", fail_second)
+        assert client.post(KIT_PREPARE).status_code == 500
+    assert list(Path("data").iterdir()) == [Path("data/sft-kit.jsonl")]
+    assert client.get(KIT_STATUS).json()["datasets"]["sft"]["state"] == "ready"
+    assert client.post(KIT_PREPARE).json()["ready"]
+
+
+def test_kit_pipeline(client, corpus, monkeypatch):
+    from small_llm.config import PRESETS
+
+    monkeypatch.setitem(
+        PRESETS, "nano", PRESETS["nano"].model_copy(update={"context_len": 128})
+    )
+    pretrain(TrainConfig(max_steps=1), device="cpu")
+    assert client.post(KIT_PREPARE).json()["ready"]
+    source = "pretrain"
+    for kind in ("sft", "dpo", "grpo"):
+        monkeypatch.setattr(f"small_llm.train_{kind}.device_name", lambda: "cpu")
+        body = {
+            "run_id": f"kit-{kind}",
+            "dataset": f"data/{kind}-kit.jsonl",
+            "source": source,
+            "max_steps": 1,
+            "batch_size": 1,
+        }
+        if kind != "sft":
+            body.update(reference=source, reference_which="latest")
+        if kind == "grpo":
+            body.update(max_new_tokens=12)
+        wait(client, client.post(f"/api/jobs/{kind}", json=body))
+        source = body["run_id"]
+        assert client.get(f"/api/runs/{source}/metrics").json()
+    models = client.get("/api/checkpoints").json()
+    assert len(models) == 8 and all(m["mtime_ms"] > 0 for m in models)
+    for run in ("pretrain", source):
+        response = client.post(
+            "/api/generate/stream",
+            json={"run_id": run, "prompt": "8＋9は？", "chat": True, "max_tokens": 2},
+        )
+        assert response.text.endswith(server.event("done", {}))
+
+
+def test_kit_concurrent_create(client, monkeypatch):
+    link = os.link
+    path = Path("data/sft-kit.jsonl")
+
+    def competing_writer(src, dst, **kwargs):
+        path.write_text("another writer")
+        link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", competing_writer)
+    assert client.post(KIT_PREPARE).status_code == 500
+    assert path.read_text() == "another writer"
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_kit_unreadable(client, monkeypatch):
+    assert client.post(KIT_PREPARE).json()["ready"]
+    original = os.open
+
+    def deny(name, *args, **kwargs):
+        if name == "dpo-kit.jsonl":
+            raise PermissionError("denied")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", deny)
+    status = client.get(KIT_STATUS).json()
+    assert not status["ready"]
+    assert status["datasets"]["dpo"]["state"] == "unreadable"
+    assert client.post(KIT_PREPARE, json={"force": True}).status_code == 500
+
+
+@pytest.mark.parametrize(
+    "kind,changes",
+    [
+        ("dpo", {"chosen": "A", "rejected": "A"}),
+        ("dpo", {"prompt": "<|assistant|>"}),
+        ("grpo", {"answer": 2}),
+        ("grpo", {"answer": "2です"}),
+        ("grpo", {"prompt": " "}),
+    ],
+)
+def test_kit_invalid_row(client, kind, changes):
+    assert client.post(KIT_PREPARE).json()["ready"]
+    path = Path(f"data/{kind}-kit.jsonl")
+    rows = path.read_text().splitlines()
+    rows[2] = json.dumps(json.loads(rows[2]) | changes)
+    path.write_text("\n".join(rows))
+    data = client.get(KIT_STATUS).json()["datasets"][kind]
+    assert data["state"] == "invalid" and data["samples"] == []
+    assert data["error"] == {"code": "schema", "line": 3}
+    assert client.post(KIT_PREPARE).status_code == 409

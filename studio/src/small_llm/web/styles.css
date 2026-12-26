@@ -1085,3 +1085,36 @@ th:first-child, td:first-child { text-align: left; }
   #export-history, .export-row { grid-template-columns: minmax(0, 1fr); }
   .export-row > :nth-child(3) { justify-self: start; text-align: left; }
 }
+
+/* 工程 4 · 初心者向け事後学習キット */
+#kit {
+  padding-block-end: 24px;
+  margin-block-end: 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+#guide-4 > h4, #kit h4 { margin: 0; font-size: 1.05rem; }
+#kit h4:not(:first-child) { margin-top: 12px; }
+.kit-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#kit :is(button, summary) { min-width: 44px; min-height: 44px; }
+#kit summary { padding: 12px 8px; color: var(--fg); }
+#kit summary:is(:hover, :focus-visible), #kit details[open] { background: var(--accent-soft); }
+#kit-data > *, .kit-step { border-block-end: 1px solid var(--line); }
+#kit-data > p, #kit-data details p { padding: 8px; }
+#kit-data details p { font-size: 0.9rem; white-space: pre-line; }
+#kit-data code, #kit-status, #kit-pair, .kit-step small { color: var(--muted); font-size: 0.875rem; }
+#kit-error:empty { display: none; }
+.kit-step {
+  padding-block: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.kit-step p { font-size: 0.925rem; text-wrap: pretty; }
+.kit-step small { display: block; margin-top: 4px; }
+@media (max-width: 760px) {
+  .kit-step { grid-template-columns: minmax(0, 1fr); }
+  #kit-data code { display: block; }
+}

@@ -145,7 +145,23 @@
           </section>
           <section class="stack" id="guide-4" hidden>
             <h3 tabindex="-1">指示に従う対話モデルに仕上げる</h3>
-            <p>最初は SFT で質問と回答の形を教えましょう。デモは各 4 件で、学習の流れを試せます。方式を選ぶと Training Monitor の入力を初期化して設定します。内容を確認し「学習を開始」を押してください。</p>
+            <section id="kit" class="stack" aria-labelledby="kit-title">
+              <h4 id="kit-title">初心者向け事後学習キット</h4>
+              <div class="kit-actions">
+                <button class="btn btn-primary" id="kit-prepare">教材を一括準備</button>
+                <span id="kit-status" role="status"></span>
+              </div>
+              <div id="kit-data" aria-busy="false"></div>
+              <div id="kit-error" role="alert"></div>
+              <h4>学習コース</h4>
+              <p>方式を選ぶと Training Monitor のフォームを初期化し、推奨値を入力します。内容を確認して「学習を開始」を押してください。学習後は工程 4 に戻り、LoRA の場合はマージしてから次に進みます。</p>
+              <div id="kit-course"></div>
+              <h4>同じ質問で Before / After を比較</h4>
+              <p id="kit-pair"></p>
+              <div class="kit-actions" id="kit-questions"></div>
+            </section>
+            <h4>4 件のデモで試す</h4>
+            <p>方式ごとにデモを準備し、Training Monitor のフォームを初期化して設定します。</p>
             <label class="field"><span>元にするチェックポイント</span><select id="guide-source"></select></label>
             <div class="guide-methods"></div>
             <button class="btn" data-step="5">対話・比較を試す</button>

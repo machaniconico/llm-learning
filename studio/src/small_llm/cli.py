@@ -8,6 +8,7 @@ import typer
 import uvicorn
 from rich import print_json
 
+from . import kit
 from .config import (
     DATA,
     DPOConfig,
@@ -41,10 +42,26 @@ data = typer.Typer()
 tokenizer = typer.Typer()
 train = typer.Typer()
 lora = typer.Typer()
+kit_app = typer.Typer()
+app.add_typer(kit_app, name="kit")
 app.add_typer(lora, name="lora")
 app.add_typer(data, name="data")
 app.add_typer(tokenizer, name="tokenizer")
 app.add_typer(train, name="train")
+
+
+@kit_app.command("status")
+def kit_status() -> None:
+    typer.echo(json.dumps(kit.status(), ensure_ascii=False))
+
+
+@kit_app.command("prepare")
+def kit_prepare(force: bool = False) -> None:
+    try:
+        typer.echo(json.dumps(kit.prepare(force), ensure_ascii=False))
+    except (ValueError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
 
 
 @app.command()

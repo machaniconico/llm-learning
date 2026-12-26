@@ -40,6 +40,24 @@ uv run llm eval --run-id ja
 
 日英を交互に読むには `bilingual-mix`、独自データには `uv run llm data prepare custom --source ./texts` を使います。UTF-8 の .txt と、各行が `{"text":"本文"}` の .jsonl に対応します。各 split にコンテキスト長 + 1 以上のトークンが必要です。
 
+## 初心者向け事後学習キット
+
+[0から構築](http://127.0.0.1:8765/#guide) の工程 4 で「教材を一括準備」を押します。ネット接続やモデルがなくても、SFT 36 件、DPO 24 件、GRPO 24 件を作成し、各教材の先頭 2 件を確認できます。既存の各 4 件のデモは別ファイルです。
+
+事前学習後は SFT → DPO → GRPO の順に設定し、各回 Training Monitor で「学習を開始」を押します。LoRA を選んだ場合は学習後に工程 4 の「LoRA をマージする」から `kit-sft` 系の Run に保存します。比較用の質問を選び、対話画面で送信すると、同じ質問への学習前後の回答が並びます。短いコースの目的は学習と計測の体験で、回答の改善は保証されません。
+
+CLI では次の手順で試せます。学習例は `pretrain/latest` がある場合です。
+
+```bash
+uv run llm kit status
+uv run llm kit prepare
+uv run llm train sft --dataset data/sft-kit.jsonl --run-id kit-sft --batch-size 2
+uv run llm train dpo --dataset data/dpo-kit.jsonl --source kit-sft --reference kit-sft --run-id kit-dpo --batch-size 2
+uv run llm train grpo --dataset data/grpo-kit.jsonl --source kit-dpo --reference kit-dpo --run-id kit-grpo --batch-size 1 --max-steps 30 --max-new-tokens 12
+```
+
+`kit prepare` は有効な教材を残し、不足分だけ作成します。破損時は編集内容を退避してから `uv run llm kit prepare --force` で **3 ファイルすべて** を再生成してください。
+
 ## SFT と対話
 
 英語コースの直後は次の手順で動作を確認できます。日本語コースの直後は `--source ja` を指定します。デモは日英4件で、応答品質の評価には追加データが必要です。

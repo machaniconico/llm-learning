@@ -13,6 +13,10 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
 
 
+class KitPrepareConfig(Settings):
+    force: bool = Field(default=False, strict=True)
+
+
 class DataPrepareConfig(Settings):
     name: Literal[
         "tinystories-en",

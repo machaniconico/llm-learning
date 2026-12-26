@@ -1254,8 +1254,7 @@ async function refreshAdapters() {
 }
 
 async function refreshCheckpoints() {
-  refreshAdapters();
-  const [custom, hf] = await Promise.allSettled([api('/api/checkpoints'), api('/api/hf/adapters')]);
+  const [custom, hf] = await Promise.allSettled([api('/api/checkpoints'), api('/api/hf/adapters'), refreshAdapters()]);
   const list = custom.value ?? [];
   exportSources(list, custom.reason);
   for (const hint of $$('.hf-hint')) {
@@ -1455,6 +1454,7 @@ async function readEvents(response, onEvent) {
 }
 
 function setGenerating(active) {
+  if (currentTab() === 'guide') syncGuideControls();
   $('#gen-stop').hidden = !active;
   syncChatActions();
   $('#compare-mode').disabled = active;
@@ -2692,6 +2692,167 @@ function bindVisualizations() {
 const guide = { step: 1, workspace: null, busy: false, sequence: 0 };
 const guideSteps = ['コーパス準備', 'トークナイザー学習', '事前学習', '事後学習', '対話・比較・観察'];
 
+const kit = { report: null, pending: false, revision: 0 };
+const courses = [
+  ['sft', '1　お手本をまねる', 'Loss と Val loss で学習用と検証用の誤差を比べます。LoRA では学習対象パラメータ数にも注目しましょう。'],
+  ['dpo', '2　好ましい回答を選ぶ', 'Margin は良い回答と悪い回答の評価差、Accuracy は良い回答が上回った割合です。'],
+  ['grpo', '3　正解を報酬にする', 'Reward と Val reward で正解率を比べます。Zero adv は候補間で報酬に差がなかった割合です。'],
+];
+
+function kitModels() {
+  const runs = new Map();
+  for (const c of state.checkpoints) {
+    if (c.which === 'latest' || (c.which === 'best' && !runs.has(c.run_id))) runs.set(c.run_id, c);
+  }
+  const sorted = [...runs.values()].sort((a, b) => (b.mtime_ms ?? 0) - (a.mtime_ms ?? 0));
+  const base = sorted.filter((c) => !c.posttrained);
+  const post = sorted.filter((c) => c.posttrained);
+  const fallback = base.find((c) => c.run_id === 'pretrain') ?? base.find((c) => c.run_id === state.runId) ?? base[0];
+  const guideSource = $('#guide-source');
+  const selected = guideSource.dataset.chosen
+    ? state.checkpoints.find((c) => c.which !== 'HF' && ckptKey(c) === guideSource.value)
+    : undefined;
+  const sft = selected ?? fallback;
+  return {
+    sft, lora: sft,
+    dpo: post.find((c) => /^kit-sft(-\d+)?$/.test(c.run_id)),
+    grpo: post.find((c) => /^kit-dpo(-\d+)?$/.test(c.run_id)),
+    before: selected && !selected.posttrained ? selected : fallback,
+    after: post.find((c) => /^kit-(sft|dpo|grpo)(-\d+)?$/.test(c.run_id)) ?? post[0],
+  };
+}
+
+function syncKit(busy) {
+  const models = kitModels();
+  const needs = {
+    sft: '工程 3 で事前学習を完了してください。',
+    dpo: 'SFT を完了するか、LoRA を kit-sft 系の Run にマージしてください。',
+    grpo: 'DPO を完了して kit-dpo 系の Run を保存してください。',
+  };
+  $('#kit-prepare').disabled = busy;
+  $('#kit-prepare').setAttribute('aria-busy', String(kit.pending));
+  for (const [kind] of courses) {
+    const source = models[kind];
+    $('#kit-source-' + kind).textContent = source ? `学習元${kind === 'sft' ? '' : '・固定参照'}　${ckptKey(source)}` : needs[kind];
+  }
+  for (const button of $$('[data-course]')) {
+    button.disabled = busy || !models[button.dataset.course];
+  }
+  $('#kit-merge').hidden = !kitAdapter();
+  $('#kit-merge').disabled = busy;
+  const { before, after } = models;
+  $('#kit-pair').textContent = !before ? needs.sft : !after ? 'SFT を完了するか、LoRA をマージしてください。'
+    : `${ckptKey(before)} → ${ckptKey(after)}　質問を選び、対話画面で送信してください。`;
+  for (const button of $$('#kit-questions button')) button.disabled = busy || !!state.gen || !before || !after;
+}
+
+function kitAdapter() {
+  return [...$('#adapter-run').options].map((option) => option.value)
+    .filter((id) => /^kit-lora(-\d+)?$/.test(id)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1);
+}
+
+function renderKit(report, error) {
+  kit.report = report;
+  const labels = { missing: '未作成', ready: '準備済み', invalid: '内容に問題あり', unsafe: '危険なパス', unreadable: '読み取り不可' };
+  const items = Object.entries(report?.datasets ?? {});
+  const data = $('#kit-data');
+  const open = new Set($$('#kit-data details[open]').map((item) => item.id));
+  data.replaceChildren(...items.map(([kind, item]) => {
+    const title = [h('strong', null, kind.toUpperCase()), `　${item.count ?? '?'} / ${item.expected_count} 件　${labels[item.state]}　`,
+      h('code', null, item.path), item.error?.line ? `（${item.error.line} 行目）` : ''];
+    if (item.state !== 'ready') return h('p', null, title);
+    const id = 'kit-preview-' + kind;
+    return h('details', { id, open: open.has(id) }, h('summary', null, ...title, '　先頭 2 件'),
+      item.samples.map((row) => h('p', null, kind === 'sft'
+        ? `質問　${row.messages[0].content}\n回答　${row.messages[1].content}`
+        : kind === 'dpo' ? `質問　${row.prompt}\n良い例　${row.chosen}\n悪い例　${row.rejected}`
+          : `問題　${row.prompt}\n正解　${row.answer}`)));
+  }));
+  $('#kit-status').textContent = report?.ready ? '3 種類の教材を準備済みです。' : report ? '教材の状態をご確認ください。' : '状態を取得できません。';
+  const box = $('#kit-error');
+  box.replaceChildren();
+  if (error?.status === 409 && error.message === 'GPU busy') box.append(errorNotice(error));
+  else if (items.some(([, d]) => d.state === 'unsafe') || error?.status === 422) {
+    box.append(notice({ title: '保存先を確認してください', text: 'data/ と教材ファイルのリンクや種類を確認し、再試行してください。' }));
+  } else if (items.some(([, d]) => d.state === 'invalid') || error?.status === 409) {
+    box.append(notice({ title: '教材を修復してください', text: '次のコマンドは教材 3 種類を上書きします。編集内容を退避してから実行し、準備状況を更新してください。',
+      commands: ['uv run llm kit prepare --force'] }));
+  } else if (items.some(([, d]) => d.state === 'unreadable')) {
+    box.append(notice({ title: 'data/ の読み取り権限を確認してください。' }));
+  } else if (error && !report?.ready) {
+    box.append(errorNotice(error));
+    box.append(h('p', null, '接続と保存先を確認し、「教材を一括準備」で再試行してください。'));
+  }
+}
+
+async function loadKit(prepare = false) {
+  if (kit.pending) return;
+  const revision = ++kit.revision;
+  kit.pending = prepare;
+  $('#kit-data').setAttribute('aria-busy', 'true');
+  $('#kit-status').textContent = prepare ? '教材を準備中です…' : '教材を確認中です…';
+  $('#kit-error').replaceChildren();
+  syncGuideControls();
+  try {
+    const report = prepare ? await api('/api/kit/prepare', { body: {} }) : await api('/api/kit/status');
+    if (revision === kit.revision) renderKit(report);
+    return report.ready;
+  } catch (error) {
+    const report = prepare ? await api('/api/kit/status').catch(() => null) : kit.report;
+    if (revision === kit.revision) renderKit(report, error);
+    return false;
+  } finally {
+    if (revision === kit.revision) {
+      kit.pending = false;
+      $('#kit-data').setAttribute('aria-busy', 'false');
+      syncGuideControls();
+    }
+  }
+}
+
+async function configureCourse(method) {
+  const kind = method === 'lora' ? 'sft' : method;
+  if (kit.report?.datasets?.[kind]?.state !== 'ready' && !await loadKit(true)) {
+    $('#kit-prepare').focus();
+    return;
+  }
+  const source = kitModels()[method];
+  if (!source || currentTab() !== 'guide' || guide.step !== 4) return;
+  configurePosttraining(method, ckptKey(source), {
+    dataset: kit.report.datasets[kind].path,
+    run_id: nextRunId('kit-' + method),
+    batch_size: kind === 'grpo' ? 1 : 2,
+    ...(kind !== 'sft' && { reference: source.run_id, reference_which: source.which }),
+    ...(kind === 'grpo' && { max_steps: 30, max_new_tokens: 12 }),
+  });
+}
+
+function bindKit() {
+  $('#kit-prepare').addEventListener('click', () => loadKit(true));
+  $('#guide-source').addEventListener('change', (event) => {
+    event.target.dataset.chosen = '1';
+    syncGuideControls();
+  });
+  const action = (method, label) => h('button', { class: 'btn', 'data-course': method, onclick: () => configureCourse(method) }, label);
+  const merge = h('button', { class: 'btn', id: 'kit-merge', onclick: () => {
+    $('#job-form').elements.kind.value = 'sft';
+    syncJobKind();
+    selectTab('training', true);
+    $('#adapter-run').value = kitAdapter();
+    $('#merge-id').value = nextRunId('kit-sft');
+    $('#merge-id').focus();
+  } }, 'LoRA をマージする');
+  for (const [kind, title, text] of courses) {
+    $('#kit-course').append(h('div', { class: 'kit-step' },
+      h('div', null, h('strong', null, title), h('p', null, text), h('small', { id: 'kit-source-' + kind })),
+      h('div', { class: 'kit-actions' }, action(kind, kind.toUpperCase() + ' を設定'),
+        kind === 'sft' && action('lora', 'LoRA を設定'), kind === 'dpo' && merge)));
+  }
+  for (const question of ['お昼ですね、こんにちは。', '地球は何の周りを回る？', '虹とは？ 短く説明して。', '8＋9は？', '等差数列 3, 5, 7, ? 答えは数字だけ。']) {
+    $('#kit-questions').append(h('button', { class: 'btn', onclick: () => openGuideTool('compare', question) }, question));
+  }
+}
+
 function showGuideStep(step) {
   guide.step = step;
   for (const [i, button] of $$('#guide-steps button').entries()) {
@@ -2704,7 +2865,8 @@ function showGuideStep(step) {
 }
 
 function syncGuideControls() {
-  const busy = guide.busy || state.job?.status === 'running';
+  const busy = guide.busy || kit.pending || state.job?.status === 'running';
+  syncKit(busy);
   const data = guide.workspace;
   const length = presetConfig($('#guide-preset').value).context_len;
   const tooShort = Math.min(data?.tokenizer.train_tokens, data?.tokenizer.val_tokens) <= length;
@@ -2724,13 +2886,15 @@ function syncGuideControls() {
 }
 
 function nextRunId(baseId) {
-  const used = new Set([...state.runs, ...state.checkpoints.map((c) => c.run_id)]);
+  const adapters = Array.from($('#adapter-run').options, (o) => o.value);
+  const used = new Set([...state.runs, ...state.checkpoints.map((c) => c.run_id), ...adapters]);
   let id = baseId;
   for (let n = 2; used.has(id); n++) id = `${baseId}-${n}`;
   return id;
 }
 
 async function refreshGuide() {
+  loadKit();
   const sequence = ++guide.sequence;
   const summary = $('#guide-summary');
   try {
@@ -2772,7 +2936,7 @@ async function refreshGuide() {
   }
 }
 
-function configurePosttraining(method, source) {
+function configurePosttraining(method, source, settings = {}) {
   const form = $('#job-form');
   form.reset();
   for (const input of $$('[data-dirty]', form)) delete input.dataset.dirty;
@@ -2780,11 +2944,11 @@ function configurePosttraining(method, source) {
   form.elements.lora.checked = method === 'lora';
   syncJobKind();
   const [run, which] = source.split('/');
-  form.elements.source.value = run;
-  form.elements.source_which.value = which;
-  form.elements.run_id.value = nextRunId(method);
-  form.elements.source.dataset.dirty = '1';
-  form.elements.run_id.dataset.dirty = '1';
+  const values = { source: run, source_which: which, run_id: settings.run_id ?? nextRunId(method), ...settings };
+  for (const [name, value] of Object.entries(values)) {
+    form.elements[name].value = value;
+    form.elements[name].dataset.dirty = '1';
+  }
   selectTab('training', true);
   $('#f-source').focus();
   form.scrollIntoView({ block: 'start' });
@@ -2822,7 +2986,7 @@ async function guideJob(kind, body, method) {
   }
 }
 
-function openGuideTool(tool) {
+function openGuideTool(tool, question) {
   selectTab(tool === 'compare' ? 'chat' : tool, true);
   if (tool === 'inspector') {
     $('#attention').scrollIntoView();
@@ -2832,9 +2996,12 @@ function openGuideTool(tool) {
     inspect();
     $('#tok-text').focus();
   } else if (currentTab() === 'chat' && !state.gen) {
-    const models = state.checkpoints.filter((c) => c.which === 'latest');
-    const before = models.find((c) => !c.posttrained);
-    const after = models.find((c) => c.posttrained);
+    const { before, after } = kitModels();
+    if (question) {
+      $('input[name="mode"][value="chat"]').checked = true;
+      $('#prompt').value = question;
+      $('#prompt').focus();
+    }
     if (tool === 'compare' && before && after) {
       $('#ckpt-select').value = ckptKey(before);
       $('#compare-ckpt').value = ckptKey(after);
@@ -2845,6 +3012,7 @@ function openGuideTool(tool) {
 }
 
 function bindGuide() {
+  bindKit();
   guideSteps.forEach((name, i) => {
     $('#guide-steps').append(h('button', { class: 'btn', 'data-step': i + 1, 'aria-controls': `guide-${i + 1}` },
       h('b', null, `0${i + 1}`), name, h('small', null, '確認中')));

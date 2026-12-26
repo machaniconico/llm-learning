@@ -20,6 +20,7 @@ from .config import (
     RUNS,
     DataPrepareConfig,
     DPOConfig,
+    ExportConfig,
     GenerateConfig,
     GRPOConfig,
     HFGenerateConfig,
@@ -33,6 +34,7 @@ from .config import (
     Which,
 )
 from .data import build_data, json_lines, prepare, read_split
+from .export import export_model, list_exports
 from .generate import generate, prompt_ids
 from .hf_generate import load_hf_adapter, stream_hf
 from .lora import merge_adapter_run
@@ -160,6 +162,32 @@ def listed_artifact(path: Path) -> bool:
     except HTTPException:
         return False
     return True
+
+
+@app.get("/api/exports")
+def exports() -> list[dict]:
+    try:
+        return list_exports()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(500, "cannot read exports") from exc
+
+
+@app.post("/api/export", status_code=201)
+def export(body: ExportConfig) -> dict:
+    with gpu_slot():
+        required(checkpoint(body.run_id, body.which))
+        confined(TOKENIZER, DATA)
+        try:
+            return export_model(body)
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except FileNotFoundError:
+            raise
+        except (OSError, RuntimeError) as exc:
+            logger.exception("Export failed")
+            raise HTTPException(500, "cannot write export") from exc
 
 
 @app.get("/api/env")

@@ -175,3 +175,29 @@ class HFSFTConfig(TrainingSettings):
 
 class HFGenerateConfig(GenerateConfig):
     run_id: RunID = "hf-sft"
+
+
+EXPORTS = Path("exports")
+ExportFormat = Literal["gguf", "hf", "checkpoint"]
+ExportPrecision = Literal["f32", "f16", "bf16", "q8_0", "int8"]
+
+
+class ExportConfig(Settings):
+    run_id: RunID
+    which: Which = "latest"
+    export_name: RunID
+    format: ExportFormat
+    precision: ExportPrecision
+
+    @model_validator(mode="after")
+    def compatible(self) -> Self:
+        supported = {
+            "gguf": ("f32", "f16", "q8_0"),
+            "hf": ("f32", "f16", "bf16"),
+            "checkpoint": ("int8",),
+        }
+        if self.precision not in supported[self.format]:
+            raise ValueError(
+                f"unsupported precision for {self.format}: {self.precision}"
+            )
+        return self

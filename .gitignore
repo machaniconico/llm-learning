@@ -28,3 +28,4 @@ studio/**/__pycache__/
 studio/.pytest_cache/
 studio/.ruff_cache/
 studio/.omc/
+/studio/exports/

@@ -1,3 +1,4 @@
+import json
 import math
 import time
 from pathlib import Path
@@ -10,6 +11,9 @@ from rich import print_json
 from .config import (
     DATA,
     DPOConfig,
+    ExportConfig,
+    ExportFormat,
+    ExportPrecision,
     GenerateConfig,
     GRPOConfig,
     HFGenerateConfig,
@@ -20,6 +24,7 @@ from .config import (
     Which,
 )
 from .data import Batches, build_data, prepare
+from .export import export_model
 from .generate import generate, prompt_ids
 from .hf_generate import hf_generate
 from .lora import merge_adapter_run
@@ -271,3 +276,22 @@ def chat(run_id: str = "sft", max_tokens: int = 128) -> None:
 @app.command()
 def studio(port: int = 8765) -> None:
     uvicorn.run("small_llm.server:app", host="127.0.0.1", port=port)
+
+
+@app.command("export")
+def export_command(
+    run_id: Annotated[str, typer.Option()],
+    format: Annotated[ExportFormat, typer.Option()],
+    precision: Annotated[ExportPrecision, typer.Option()],
+    export_name: Annotated[str, typer.Option()],
+    which: Which = "latest",
+) -> None:
+    try:
+        cfg = ExportConfig(**locals())
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    try:
+        typer.echo(json.dumps(export_model(cfg)))
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc

@@ -477,7 +477,109 @@ async function checkGuide(browser) {
   await page.close();
 }
 
+async function checkExport(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const checkpoints = [];
+  const history = [];
+  const requests = [];
+  let mode = 'busy';
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.host !== 'studio.test') return route.abort();
+    if (!url.pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', url.pathname === '/' ? 'index.html' : url.pathname) });
+    }
+    if (url.pathname === '/api/exports' && mode === 'failure') return route.fulfill({ status: 500, json: {} });
+    if (url.pathname === '/api/export') {
+      const body = request.postDataJSON();
+      requests.push(body);
+      if (mode === 'offline') return route.abort();
+      if (mode === 'busy' || mode === 'duplicate') {
+        return route.fulfill({ status: 409, json: { detail: mode === 'busy' ? 'GPU busy' : 'export already exists: custom' } });
+      }
+      await pending;
+      const item = { ...body, path: 'exports/' + body.export_name, step: 12, source_weight_bytes: 4096,
+        export_weight_bytes: 1104, artifact_bytes: 8192, cosine_similarity: 0.99998, max_abs_diff: 0.000123 };
+      history.push(item);
+      return route.fulfill({ status: 201, json: item });
+    }
+    const replies = { '/api/checkpoints': checkpoints, '/api/exports': history, '/api/runs': [],
+      '/api/lora/adapters': [], '/api/hf/adapters': { available: true, adapters: ['adapter'] } };
+    return route.fulfill({ json: replies[url.pathname] ?? {} });
+  });
+  const fits = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const choices = () => page.locator('#export-precision option').evaluateAll((options) => options.map((o) => o.value));
+  const name = page.locator('#f-export_name');
+  const submit = page.locator('#export-submit');
+  await page.goto('http://studio.test/#inspector');
+  await page.locator('#export-source .empty').waitFor();
+  await page.locator('#export-history .empty').waitFor();
+  await fits();
+  mode = 'failure';
+  checkpoints.push({ run_id: 'x'.repeat(80), which: 'latest', step: 10 }, { run_id: 'base', which: 'best', step: 12 });
+  await page.click('#export-refresh');
+  await page.locator('#export-history .notice-error').waitFor();
+  await submit.waitFor();
+  assert.equal(await page.locator('#export-ckpt option').count(), 2);
+  assert.equal((await name.inputValue()).length, 80);
+  await fits();
+  await page.selectOption('#export-ckpt', 'base/best');
+  assert.equal(await name.inputValue(), 'base-best-gguf-f16');
+  assert.deepEqual(await choices(), ['f16', 'f32', 'q8_0']);
+  await page.selectOption('#export-format', 'hf');
+  assert.deepEqual(await choices(), ['f16', 'f32', 'bf16']);
+  assert.equal(await page.inputValue('#export-precision'), 'f16');
+  await name.fill('custom');
+  await page.selectOption('#export-format', 'checkpoint');
+  assert.deepEqual(await choices(), ['int8']);
+  assert.equal(await name.inputValue(), 'custom');
+  await name.fill('../bad');
+  await name.press('Enter');
+  assert.equal(await name.getAttribute('aria-invalid'), 'true');
+  assert.equal(requests.length, 0);
+  await name.fill('custom');
+  mode = 'duplicate';
+  await submit.click();
+  await page.waitForSelector('#f-export_name[aria-invalid=true]');
+  assert.equal(await name.getAttribute('aria-describedby'), 'e-export_name');
+  assert(await name.evaluate((el) => document.activeElement === el));
+  assert.match(await page.textContent('#e-export_name'), /別の名前/);
+  mode = 'busy';
+  await submit.click();
+  await page.locator('#export-error').getByText(/GPU は使用中/).waitFor();
+  mode = 'offline';
+  await submit.click();
+  await page.locator('#export-error').getByText(/通信に失敗/).waitFor();
+  assert.equal(await name.inputValue(), 'custom');
+  mode = 'success';
+  await name.fill('a'.repeat(80));
+  await submit.click();
+  await page.waitForSelector('#export-form[aria-busy=true]');
+  assert(await name.isDisabled() && await submit.isDisabled());
+  assert.match(await page.textContent('#export-status'), /書き出し中/);
+  release();
+  await page.waitForSelector('#export-history .export-row');
+  assert.deepEqual(requests.at(-1), { run_id: 'base', which: 'best', format: 'checkpoint', precision: 'int8', export_name: 'a'.repeat(80) });
+  const result = await page.textContent('#export-result');
+  for (const text of ['73.0%', '4.0 KiB', '1.1 KiB', '8.0 KiB', '0.99998000', '1.2300e-4', 'exports/']) assert(result.includes(text));
+  assert.equal(await page.getAttribute('#export-form', 'aria-busy'), 'false');
+  assert(await submit.isEnabled());
+  await fits();
+  await page.click('#theme-toggle');
+  await fits();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await fits();
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { await check(browser); await checkGuide(browser); } finally { await browser.close(); }
+  try { await check(browser); await checkGuide(browser); await checkExport(browser); } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

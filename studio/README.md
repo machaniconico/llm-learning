@@ -133,3 +133,35 @@ uv run --extra dev ruff check src tests
 ```
 
 テストはローカルの小規模データを使います。画面ロジックのテストには Node.js が必要です。リポジトリの Playwright と Chromium を導入済みなら、`node tests/posttrain_ui.cjs` でモック API を使った画面操作も確認できます。CUDA が見えない場合は GPU スモークだけをスキップします。
+
+## 量子化・エクスポート
+
+Model Inspector の「量子化・エクスポート」でフルモデルの Run と latest / best を選びます。LoRA は先にマージしてください。学習時と同じ `data/tokenizer.json` が必要です。書き出しは CPU で行い、Web 版では学習・生成と同時に実行できません。
+
+```bash
+uv run llm export --run-id pretrain --which latest --format gguf --precision q8_0 --export-name story-q8
+uv run llm export --run-id pretrain --which best --format hf --precision f16 --export-name story-hf
+uv run llm export --run-id pretrain --format checkpoint --precision int8 --export-name story-int8
+```
+
+| 形式 | 精度 | 主なファイル |
+| --- | --- | --- |
+| GGUF v3 | f32 / f16 / q8_0 | model.gguf（Q8_0 は行幅が 32 の倍数のときのみ） |
+| Hugging Face Llama | f32 / f16 / bf16 | model.safetensors、設定、トークナイザー |
+| Studio | int8 | model.int8.pt、tokenizer.json |
+
+出力名は半角英数字と `_`、`-` の 1〜80 文字です。`exports/<出力名>/` に保存し、同名の出力は上書きしません。`POST /api/export` に CLI と同じ項目（キーは `run_id`、`which`、`format`、`precision`、`export_name`）を JSON で渡すと、CLI の標準出力と同じ `manifest.json` の内容を返します。`GET /api/exports` で新しい順に一覧できます。
+
+削減率は共有重みを一度だけ数えた FP32 と、スケールを含む変換後の重みを比較します。実ファイルサイズは manifest を除く合計です。復元した重みのコサイン類似度は 1 に近く、最大絶対誤差は 0 に近いほど元の重みに忠実です。生成品質は別途確認してください。
+
+Studio INT8 は保存用です。読み込むと FP32 に戻るため、推論時には FP32 分のメモリが必要です。
+
+```python
+from pathlib import Path
+from small_llm.export import load_int8_checkpoint
+from small_llm.tokenizer import load_tokenizer
+
+folder = Path("exports/story-int8")
+tok = load_tokenizer(folder / "tokenizer.json")
+model = load_int8_checkpoint(folder / "model.int8.pt", tok, "cpu")
+```

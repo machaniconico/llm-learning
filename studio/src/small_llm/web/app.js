@@ -280,6 +280,7 @@ function selectTab(name, focus = false) {
   }
   if (name !== 'tokenizer') pauseBpe();
   if (name === 'guide') refreshGuide();
+  if (name === 'inspector') refreshExports();
   history.replaceState(null, '', `#${name}`);
 }
 
@@ -1041,10 +1042,10 @@ function syncJobKind() {
   clearFormErrors();
 }
 
-function clearFormErrors() {
-  $('#job-error').replaceChildren();
-  for (const input of $$('#job-form [aria-invalid]')) input.removeAttribute('aria-invalid');
-  for (const el of $$('#job-form .error')) el.textContent = '';
+function clearFormErrors(scope = 'job') {
+  $(`#${scope}-error`).replaceChildren();
+  for (const input of $$(`#${scope}-form [aria-invalid]`)) input.removeAttribute('aria-invalid');
+  for (const el of $$(`#${scope}-form .error`)) el.textContent = '';
 }
 
 function showFieldErrors(errors) {
@@ -1256,6 +1257,7 @@ async function refreshCheckpoints() {
   refreshAdapters();
   const [custom, hf] = await Promise.allSettled([api('/api/checkpoints'), api('/api/hf/adapters')]);
   const list = custom.value ?? [];
+  exportSources(list, custom.reason);
   for (const hint of $$('.hf-hint')) {
     hint.hidden = Boolean(hf.value?.available);
     hint.textContent = hf.status === 'rejected' ? 'HF の利用状況を取得できません。Run 一覧を更新してください。'
@@ -1829,6 +1831,151 @@ function bindTokenizer() {
   inspect();
 }
 
+/* ================= 量子化・エクスポート ================= */
+
+const exportPrecisions = { gguf: ['f16', 'f32', 'q8_0'], hf: ['f16', 'f32', 'bf16'], checkpoint: ['int8'] };
+const exportLabels = { f16: 'FP16', f32: 'FP32', q8_0: 'Q8_0', bf16: 'BF16', int8: 'INT8' };
+const exportFormats = { gguf: 'GGUF', hf: 'Hugging Face', checkpoint: 'Studio' };
+let exportEdited = false;
+let exportRequest = 0;
+
+function suggestExport() {
+  if (exportEdited) return;
+  const [run, which] = $('#export-ckpt').value.split('/');
+  const suffix = `-${which}-${$('#export-format').value}-${$('#export-precision').value}`;
+  $('#f-export_name').value = run ? run.slice(0, 80 - suffix.length) + suffix : '';
+}
+
+function exportOptions() {
+  const choices = exportPrecisions[$('#export-format').value];
+  $('#export-precision').replaceChildren(...choices.map((value) => h('option', { value }, exportLabels[value])));
+  suggestExport();
+}
+
+function exportSources(list, error) {
+  const select = $('#export-ckpt');
+  const status = $('#export-source');
+  const previous = select.value;
+  const models = list.filter((c) => ['latest', 'best'].includes(c.which));
+  if (error) {
+    status.replaceChildren(notice({ title: 'チェックポイントを取得できません', text: '接続を確認し、「一覧を更新」で再試行してください。' }));
+  } else {
+    select.replaceChildren(...models.map((c) => h('option', { value: ckptKey(c) },
+      `${c.run_id} / ${c.which} / step ${fmtInt(c.step)}`)));
+    if (models.length) {
+      select.value = models.some((c) => ckptKey(c) === previous) ? previous : ckptKey(models.find((c) => c.which === 'latest') ?? models[0]);
+      status.replaceChildren();
+      if (previous !== select.value) suggestExport();
+    } else {
+      status.replaceChildren(emptyState('チェックポイントがありません', '事前学習を行うか、LoRA をマージしてから一覧を更新してください。'));
+    }
+  }
+  $('#export-form').hidden = !models.length && !select.value;
+  $('#export-form fieldset').disabled = Boolean(error) || !models.length || $('#export-form').getAttribute('aria-busy') === 'true';
+}
+
+function exportSummary(m) {
+  const before = m.source_weight_bytes;
+  const after = m.export_weight_bytes;
+  const diff = m.max_abs_diff;
+  return h('div', { class: 'stack' },
+    h('strong', { class: 'export-size' }, `重み　FP32 ${fmtBytes(before)} → ${exportLabels[m.precision]} ${fmtBytes(after)}`),
+    meter('削減量', before - after, before, fmtBytes(before - after)),
+    h('div', { class: 'export-summary' },
+      h('span', null, 'コサイン類似度 ', h('code', null, fmtFixed(m.cosine_similarity, 8))),
+      h('span', null, '最大絶対誤差 ', h('code', null, diff ? diff.toExponential(4) : '0'))),
+    h('p', { class: 'hint' }, '元の重みに近いほど、類似度は 1 に、最大絶対誤差は 0 に近づきます。'),
+    h('div', { class: 'export-summary' }, h('code', null, m.path), h('span', null, '実ファイル ', h('code', null, fmtBytes(m.artifact_bytes)))));
+}
+
+async function refreshExports() {
+  const id = ++exportRequest;
+  const history = $('#export-history');
+  history.setAttribute('aria-busy', 'true');
+  history.textContent = '書き出し履歴を読み込み中…';
+  try {
+    const items = await api('/api/exports');
+    if (id !== exportRequest) return;
+    if (!items.length) {
+      history.replaceChildren(emptyState('書き出し履歴はありません', '書き出したモデルはここに表示されます。'));
+      return;
+    }
+    history.replaceChildren(...items.map((m) => h('div', { class: 'export-row' },
+      h('code', null, m.path), h('span', null, `${m.run_id} / ${m.which} / step ${fmtInt(m.step)}`),
+      h('code', null, `${exportFormats[m.format]} ${exportLabels[m.precision]} · ${fmtBytes(m.artifact_bytes)}`))));
+  } catch {
+    if (id === exportRequest) history.replaceChildren(notice({ title: '書き出し履歴を取得できません', text: '「一覧を更新」で再試行してください。' }));
+  } finally {
+    if (id === exportRequest) history.setAttribute('aria-busy', 'false');
+  }
+}
+
+function bindExport() {
+  const form = $('#export-form');
+  const name = $('#f-export_name');
+  const status = $('#export-status');
+  const errorBox = $('#export-error');
+  const reload = $('#export-refresh');
+  const fields = $('fieldset', form);
+  const clear = () => {
+    clearFormErrors('export');
+    name.setAttribute('aria-describedby', 'export-hint');
+  };
+  const invalid = (message) => {
+    showFieldErrors({ export_name: message });
+    announce(message);
+  };
+  exportOptions();
+  name.addEventListener('input', () => { exportEdited = Boolean(name.value); clear(); });
+  for (const select of $$('select', form)) select.addEventListener('change', () => {
+    clear();
+    if (select.id === 'export-format') exportOptions();
+    else suggestExport();
+  });
+  reload.addEventListener('click', async () => {
+    reload.disabled = true;
+    try { await Promise.all([refreshCheckpoints(), refreshExports()]); }
+    finally { reload.disabled = false; }
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (fields.disabled) return;
+    clear();
+    status.textContent = '';
+    $('#export-result').replaceChildren();
+    if (!RUN_ID.test(name.value)) return invalid('半角英数字、ハイフン、アンダースコアの 1〜80 文字で入力してください。');
+    const [run_id, which] = $('#export-ckpt').value.split('/');
+    const body = { run_id, which, format: $('#export-format').value, precision: $('#export-precision').value, export_name: name.value };
+    const origin = document.activeElement;
+    fields.disabled = reload.disabled = true;
+    form.setAttribute('aria-busy', 'true');
+    status.textContent = 'CPU で書き出し中…';
+    try {
+      const result = await api('/api/export', { body });
+      status.textContent = `${result.export_name} を書き出しました。`;
+      $('#export-result').replaceChildren(exportSummary(result));
+      refreshExports();
+    } catch (error) {
+      status.textContent = '';
+      if (error.status === 409 && error.message.startsWith('export already exists:')) {
+        fields.disabled = false;
+        invalid('同じ出力名が使われています。別の名前を入力してください。');
+      } else if (error.status === 0) {
+        errorBox.replaceChildren(notice({ title: '通信に失敗しました', text: '接続が戻ったら、一覧を更新して書き出し結果を確認してください。' }));
+      } else {
+        errorBox.replaceChildren(errorNotice(error));
+      }
+    } finally {
+      form.setAttribute('aria-busy', 'false');
+      fields.disabled = !$('#export-ckpt').value || Boolean($('#export-source .notice-error'));
+      reload.disabled = false;
+      if (form.contains(origin) && document.activeElement === document.body && currentTab() === 'inspector') {
+        origin.focus({ preventScroll: true });
+      }
+    }
+  });
+}
+
 /* ================= Model Inspector ================= */
 
 const presetConfig = (name) => state.env?.presets?.[name] ?? FALLBACK_PRESETS[name];
@@ -2350,6 +2497,7 @@ function init() {
   bindChat();
   bindTokenizer();
   bindInspector();
+  bindExport();
   bindVisualizations();
   document.addEventListener('keydown', handleEscape);
 

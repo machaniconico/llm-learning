@@ -491,6 +491,40 @@
           <input id="insp-vocab" type="text" value="8,192" inputmode="numeric" autocomplete="off">
         </label>
       </div>
+      <section class="panel stack" id="export-panel" aria-labelledby="export-title">
+        <div class="export-heading">
+          <h2 id="export-title">量子化・エクスポート</h2>
+          <button class="btn" id="export-refresh" type="button">一覧を更新</button>
+        </div>
+        <div id="export-source" role="status">チェックポイントを読み込み中…</div>
+        <form id="export-form" aria-busy="false" novalidate>
+          <fieldset disabled>
+            <legend class="visually-hidden">書き出し設定</legend>
+            <label class="field"><span>書き出すチェックポイント</span>
+              <select id="export-ckpt" required></select>
+            </label>
+            <label class="field"><span>形式</span>
+              <select id="export-format">
+                <option value="gguf">GGUF</option>
+                <option value="hf">Hugging Face</option>
+                <option value="checkpoint">Studio INT8</option>
+              </select>
+            </label>
+            <label class="field"><span>精度</span><select id="export-precision"></select></label>
+            <label class="field"><span id="export-name-label">出力名</span>
+              <input id="f-export_name" required autocomplete="off" spellcheck="false" aria-labelledby="export-name-label" aria-describedby="export-hint">
+              <small class="hint" id="export-hint">出力名は半角英数字・ハイフン・アンダースコアで 1〜80 文字。既存の出力は上書きしません。</small>
+              <small class="error" id="e-export_name"></small>
+            </label>
+            <button class="btn btn-primary" type="submit" id="export-submit">書き出す</button>
+          </fieldset>
+        </form>
+        <div id="export-error" role="alert"></div>
+        <div id="export-status" role="status"></div>
+        <div id="export-result"></div>
+        <h3>書き出し済み</h3>
+        <div id="export-history" aria-live="polite"></div>
+      </section>
       <div class="insp-layout">
         <div class="panel arch-panel">
           <h2 id="arch-title">アーキテクチャ</h2>

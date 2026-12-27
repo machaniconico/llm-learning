@@ -123,6 +123,10 @@ async function toError(response) {
   try { detail = (await response.json()).detail; } catch { /* non-JSON body such as a 500 page */ }
   const fields = {};
   let message = typeof detail === 'string' ? detail : `HTTP ${response.status}`;
+  if (typeof detail?.message === 'string') {
+    message = (detail.line ? detail.line + ' 行目 ' : '') + (detail.field ? detail.field + ' · ' : '') + detail.message;
+    if (detail.field) fields[detail.field] = detail.message;
+  }
   if (Array.isArray(detail)) {
     message = detail.map((item) => {
       const name = item.loc?.slice(1).join('.');
@@ -477,7 +481,7 @@ function bindGlossary() {
   filter();
 
   document.addEventListener('keydown', (event) => {
-    if ($('#delete-dialog').open || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+    if ($('#dataset-dialog').open || $('#delete-dialog').open || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
     const target = event.target;
     const editing = target instanceof HTMLElement &&
       (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'));
@@ -3207,6 +3211,7 @@ function init() {
   bindTabs();
   bindGlossary();
   bindGuide();
+  bindDatasets();
   bindChat();
   bindTokenizer();
   const initial = location.hash.slice(1);
@@ -4153,6 +4158,213 @@ function openGuideTool(tool, question) {
     $('#compare-mode').checked = tool === 'compare';
     $('#compare-mode').dispatchEvent(new Event('change'));
   }
+}
+
+/* ================= データセットの取り込み ================= */
+
+function datasetPreview(kind, { line, sample, truncated }, excerpt) {
+  const card = h('div', { class: 'dataset-card' },
+    h('strong', null, line + ' 行目' + (truncated ? '（抜粋）' : '')));
+  let fields = excerpt;
+  if (!fields) {
+    try {
+      const row = JSON.parse(sample);
+      const keys = { pretrain: ['text'], dpo: ['prompt', 'chosen', 'rejected'], grpo: ['prompt', 'answer'] };
+      fields = kind === 'sft'
+        ? row.messages.map(({ role, content }) => [role, content])
+        : keys[kind].map(key => [key, row[key]]);
+    } catch {
+      // Older servers may only provide a truncated, unparseable prefix.
+      card.append(h('code', null, sample));
+      return card;
+    }
+  }
+  for (const [label, text] of fields) {
+    card.append(h('div', { class: 'dataset-entry' },
+      h('span', { class: 'dataset-badge' }, label), h('p', null, text)));
+  }
+  return card;
+}
+
+function bindDatasets() {
+  const dialog = $('#dataset-dialog');
+  const inputs = $('#dataset-inputs');
+  const kind = $('#dataset-kind');
+  const format = $('#dataset-format');
+  const file = $('#dataset-file');
+  const content = $('#dataset-content');
+  const name = $('#dataset-name');
+  const status = $('#dataset-status');
+  const error = $('#dataset-error');
+  const preview = $('#dataset-preview');
+  const validate = $('#dataset-validate');
+  const save = $('#dataset-save');
+  const overwrite = $('#dataset-overwrite');
+  const use = $('#dataset-use');
+  const close = $('#dataset-close');
+  const options = $('#dataset-options');
+  const hints = {
+    txt: '文章全体を 1 件として保存します。',
+    pretrain: '各行に text を含む JSON を入力してください。',
+    sft: '各行の messages 配列に role と content を指定し、assistant の回答を含めます。',
+    dpo: '各行に prompt と異なる回答 chosen・rejected を指定します。最低 2 件必要です。',
+    grpo: '各行に prompt と正解 answer を文字列で指定します。最低 2 件必要です。',
+  };
+  let validated = null;
+  let saved = null;
+  let sequence = 0;
+  let hasCorpus = false;
+  const corpus = () => kind.value === 'pretrain' && (!name.value || name.value === 'corpus');
+
+  function syncSave() {
+    const confirm = Boolean(validated && corpus() && hasCorpus);
+    $('#dataset-confirm').hidden = !confirm;
+    validate.disabled = inputs.disabled;
+    save.disabled = inputs.disabled || !validated || (confirm && !overwrite.checked);
+  }
+
+  async function refreshList() {
+    const id = ++sequence;
+    const list = $('#dataset-list');
+    list.replaceChildren(h('li', null, '読み込み中…'));
+    try {
+      const { datasets } = await api('/api/datasets');
+      if (sequence !== id) return;
+      hasCorpus = datasets.some(item => item.name === 'corpus');
+      syncSave();
+      options.replaceChildren(...datasets.map(item => h('option', { value: item.path })));
+      list.replaceChildren(...datasets.map(item =>
+        h('li', null, item.path, ' · ', fmtBytes(item.bytes), item.builtin ? ' · 組み込み' : '')));
+      if (!datasets.length) list.append(h('li', null, '保存済みデータはありません。'));
+    } catch (err) {
+      if (sequence === id) list.replaceChildren(h('li', null, '一覧を取得できません。', err.message));
+    }
+  }
+
+  function invalidate() {
+    const changed = Boolean(validated || saved);
+    validated = saved = null;
+    use.hidden = true;
+    save.hidden = false;
+    overwrite.checked = false;
+    preview.replaceChildren();
+    error.textContent = '';
+    if (changed) status.textContent = '入力が変わりました。再検証してください。';
+    else if (!status.textContent) status.textContent = '保存前に形式を検証してください。';
+    for (const field of $$('[aria-invalid]', inputs)) field.removeAttribute('aria-invalid');
+    format.disabled = kind.value !== 'pretrain';
+    $('#dataset-fixed').hidden = !format.disabled;
+    if (format.disabled) format.value = 'jsonl';
+    file.accept = '.' + format.value;
+    name.placeholder = kind.value === 'pretrain' ? '省略時は corpus' : '例: my-data';
+    $('#dataset-help').textContent = hints[format.value === 'txt' ? 'txt' : kind.value];
+    const selected = file.files[0];
+    $('#dataset-filename').textContent = selected?.name ?? '';
+    $('#dataset-clear').hidden = !selected;
+    $('#dataset-paste').hidden = Boolean(selected);
+    syncSave();
+  }
+
+  async function readInput() {
+    const body = { kind: kind.value, format: format.value };
+    const selected = file.files[0];
+    if (!selected) return { ...body, content: content.value };
+    if (selected.size > 8 * 1024 ** 2) throw new Error('ファイルは 8 MiB までです。');
+    const reader = new FileReader();
+    body.content_b64 = await new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = () => reject(new Error('ファイルを読み込めません。'));
+      reader.readAsDataURL(selected);
+    });
+    return body;
+  }
+
+  async function submit(saving) {
+    if (inputs.disabled || (saving && save.disabled)) return;
+    if (!saving) invalidate();
+    inputs.disabled = close.disabled = overwrite.disabled = true;
+    syncSave();
+    error.textContent = '';
+    status.textContent = saving ? '保存中…' : '検証中…';
+    try {
+      if (!saving) {
+        const body = await readInput();
+        const result = await api('/api/datasets/validate', { body });
+        validated = body;
+        status.replaceChildren(h('span', { class: 'dataset-success' }, '✓ 検証済み'),
+          ' · ' + fmtInt(result.rows) + ' 件 · 保存時 ' + fmtBytes(result.bytes));
+        preview.replaceChildren(...result.preview.map(item =>
+          datasetPreview(body.kind, item, result.excerpts?.[item.line])));
+      } else {
+        const body = { ...validated, name: name.value || (corpus() ? 'corpus' : ''), overwrite: corpus() && overwrite.checked };
+        saved = await api('/api/datasets/import', { body });
+        if (![...options.options].some(option => option.value === saved.path)) {
+          options.append(h('option', { value: saved.path }));
+        }
+        validated = null;
+        save.hidden = true;
+        preview.replaceChildren();
+        status.textContent = saved.path + (saved.replaced ? ' を置き換えました。' : ' を保存しました。');
+        if (saved.kind === 'pretrain') {
+          status.textContent += corpus() ? '工程 2 でトークナイザーを再学習してください。'
+            : '工程 2 は data/corpus.jsonl を使います。このデータを使うには保存名を corpus にして再検証してください。';
+          use.hidden = !corpus();
+          use.textContent = '工程 2 へ進む';
+          refreshGuide();
+        } else {
+          use.hidden = false;
+          use.textContent = '学習フォームで使う';
+          status.textContent += '学習フォームで使うと、入力中の設定は初期化されます。';
+        }
+        refreshList();
+      }
+      status.focus();
+    } catch (err) {
+      status.textContent = '';
+      error.textContent = err.message;
+      if (err.fields?.name) name.setAttribute('aria-invalid', 'true');
+      else if (!saving && !file.files.length) content.setAttribute('aria-invalid', 'true');
+      if (saving && corpus() && err.status === 409 && err.fields?.name) hasCorpus = true;
+      error.focus();
+    } finally {
+      inputs.disabled = close.disabled = overwrite.disabled = false;
+      syncSave();
+    }
+  }
+
+  $('#f-dataset').addEventListener('focus', refreshList, { once: true });
+  for (const trigger of $$('.dataset-open')) trigger.onclick = () => {
+    const current = trigger.closest('#guide-1') ? 'pretrain' : jobKind();
+    kind.value = current === 'hf-sft' ? 'sft' : current;
+    format.value = kind.value === 'pretrain' ? 'txt' : 'jsonl';
+    name.value = file.value = content.value = '';
+    validated = saved = null;
+    status.textContent = '';
+    invalidate();
+    dialog.showModal();
+    $('#dataset-scroll').scrollTop = 0;
+    refreshList();
+  };
+  dialog.oncancel = event => { if (inputs.disabled) event.preventDefault(); };
+  close.onclick = () => dialog.close();
+  inputs.oninput = invalidate;
+  $('#dataset-pick').onclick = () => file.click();
+  $('#dataset-clear').onclick = () => { file.value = ''; invalidate(); content.focus(); };
+  overwrite.onchange = syncSave;
+  validate.onclick = () => submit(false);
+  save.onclick = () => submit(true);
+  use.onclick = () => {
+    dialog.close();
+    if (saved.kind === 'pretrain') {
+      guide.chosen = true;
+      selectTab('guide', true);
+      showGuideStep(2);
+      $('#guide-2 h3').focus();
+    } else {
+      configurePosttraining(saved.kind, '', { dataset: saved.path });
+      $('#f-dataset').focus();
+    }
+  };
 }
 
 function bindGuide() {

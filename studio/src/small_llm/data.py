@@ -27,16 +27,34 @@ class JsonLineError(ValueError):
         self.line = line
 
 
+def _reject_constant(value: str):
+    raise ValueError("invalid JSON constant")
+
+
+def _unique_object(pairs: list) -> dict:
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return row
+
+
+def strict_json(text: str):
+    return json.loads(
+        text, parse_constant=_reject_constant, object_pairs_hook=_unique_object
+    )
+
+
 def json_lines(
-    path: Path, stream: Iterable[bytes] | None = None
+    path: Path, stream: Iterable[bytes] | None = None, *, strict: bool = False
 ) -> Iterator[tuple[int, dict]]:
     if stream is None:
         with path.open("rb") as f:
-            yield from json_lines(path, f)
+            yield from json_lines(path, f, strict=strict)
         return
     for line_no, line in enumerate(stream, 1):
         try:
-            row = json.loads(line.decode("utf-8"))
+            text = line.decode("utf-8")
+            row = strict_json(text) if strict else json.loads(text)
             if type(row) is not dict:
                 raise ValueError("expected object")
         except (ValueError, RecursionError) as exc:
@@ -209,8 +227,11 @@ class Batches:
         return tokens[:, :-1], tokens[:, 1:]
 
 
+MIN_SPLIT_ROWS = 2
+
+
 def split_rows[T](rows: list[T]) -> tuple[list[T], list[T]]:
-    if len(rows) < 2:
+    if len(rows) < MIN_SPLIT_ROWS:
         raise ValueError("need at least two valid rows")
     cut = max(1, len(rows) // 10)
     return rows[cut:], rows[:cut]

@@ -10,7 +10,7 @@ from uuid import uuid4
 from .config import DATA
 from .data import JsonLineError, checked_text, json_lines
 from .kit_rows import ROWS
-from .paths import confined
+from .paths import confined, open_directory
 
 
 class InvalidDataset(ValueError):
@@ -123,7 +123,7 @@ def _scan(directory: int) -> dict:
 
 
 def _open_data() -> int:
-    return os.open(DATA, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    return open_directory(DATA)
 
 
 def status() -> dict:

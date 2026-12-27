@@ -4,6 +4,10 @@ import stat
 from pathlib import Path
 
 
+def open_directory(path: Path) -> int:
+    return os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+
+
 def confined(path: Path, root: Path) -> Path:
     try:
         resolved = path.resolve()
@@ -49,7 +53,7 @@ def delete_tree(root: Path, name: str) -> None:
         raise OSError("safe directory deletion unavailable")
     if not stat.S_ISDIR(root.lstat().st_mode):
         raise ValueError("invalid root directory")
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = open_directory(root)
     try:
         before = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if not stat.S_ISDIR(before.st_mode):

@@ -114,6 +114,7 @@
               <p class="hint" id="guide-description" role="status"></p>
               <button class="btn btn-primary">データを準備する</button>
             </form>
+            <button type="button" class="btn dataset-open" aria-haspopup="dialog" aria-controls="dataset-dialog">データセットを取り込む</button>
             <button class="btn" data-step="2" hidden>次へ進む（トークナイザー学習）</button>
           </section>
           <section class="stack" id="guide-2" hidden>
@@ -259,6 +260,7 @@
 
         <aside class="panel job-form" aria-labelledby="job-title">
           <h2 id="job-title">学習ジョブ</h2>
+          <button type="button" class="btn dataset-open" aria-haspopup="dialog" aria-controls="dataset-dialog">データセットを取り込む</button>
           <form id="job-form" novalidate>
             <p class="hint" id="clone-note" role="status" hidden></p>
             <fieldset class="segmented">
@@ -310,7 +312,7 @@
             </div>
             <div data-for="sft dpo grpo hf-sft" hidden>
               <label class="field" for="f-dataset"><span>データセット (data/ 内の .jsonl)</span>
-                <input id="f-dataset" name="dataset" value="data/sft-demo.jsonl" autocomplete="off" spellcheck="false">
+                <input id="f-dataset" list="dataset-options" name="dataset" value="data/sft-demo.jsonl" autocomplete="off" spellcheck="false">
                 <small class="error" id="e-dataset"></small>
               </label>
             </div>
@@ -684,6 +686,59 @@
       </div>
     </section>
   </main>
+
+  <datalist id="dataset-options"></datalist>
+  <dialog id="dataset-dialog" aria-labelledby="dataset-title">
+    <div class="glossary-heading">
+      <h2 id="dataset-title">データセットの取り込み</h2>
+      <button class="btn" id="dataset-close">閉じる</button>
+    </div>
+    <div class="stack" id="dataset-scroll">
+      <fieldset class="stack" id="dataset-inputs">
+        <div class="field-row">
+          <label class="field"><span>学習種別</span>
+            <select id="dataset-kind" autofocus>
+              <option value="pretrain">Pretrain</option>
+              <option value="sft">SFT</option>
+              <option value="dpo">DPO</option>
+              <option value="grpo">GRPO</option>
+            </select>
+          </label>
+          <label class="field"><span>形式 <span id="dataset-fixed" hidden>※ .jsonl 固定</span></span>
+            <select id="dataset-format"><option value="txt">.txt</option><option value="jsonl">.jsonl</option></select>
+          </label>
+        </div>
+        <p class="hint" id="dataset-help"></p>
+        <p class="hint">UTF-8、入力・保存時ともに 8 MiB まで、最大 10,000 件</p>
+        <input hidden type="file" id="dataset-file" aria-label="データファイル">
+        <button class="btn" id="dataset-pick">ファイルを選択</button>
+        <p id="dataset-filename" role="status"></p>
+        <button class="btn" id="dataset-clear" hidden>ファイル選択を解除</button>
+        <label class="field" id="dataset-paste"><span>またはテキストを貼り付け</span>
+          <textarea id="dataset-content" rows="4" spellcheck="false" aria-describedby="dataset-help dataset-error"></textarea>
+        </label>
+        <label class="field"><span>保存名（拡張子なし）</span>
+          <input id="dataset-name" spellcheck="false" autocomplete="off" aria-describedby="dataset-rule dataset-error">
+        </label>
+        <p class="hint" id="dataset-rule">半角小文字・数字で始め、_ と - も含めて 64 文字以内。末尾の -demo と -kit は予約済みです。</p>
+      </fieldset>
+      <p id="dataset-error" class="error" role="alert" tabindex="-1"></p>
+      <p id="dataset-status" role="status" tabindex="-1"></p>
+      <div id="dataset-preview" class="stack"></div>
+      <label class="check" id="dataset-confirm" hidden>
+        <input type="checkbox" id="dataset-overwrite">既存の data/corpus.jsonl を置き換える
+      </label>
+      <details id="dataset-library">
+        <summary>保存済みデータセット</summary>
+        <ul id="dataset-list"></ul>
+      </details>
+    </div>
+    <div class="stack" id="dataset-actions">
+      <button class="btn" id="dataset-validate">形式を検証</button>
+      <button class="btn btn-primary" id="dataset-save" disabled>保存する</button>
+      <button class="btn btn-primary" id="dataset-use" hidden>学習フォームで使う</button>
+    </div>
+  </dialog>
 
   <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-name delete-scope">
     <div class="stack panel">

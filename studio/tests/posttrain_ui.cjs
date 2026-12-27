@@ -2362,9 +2362,174 @@ async function checkRunManagement(browser) {
   await page.close();
 }
 
+async function checkDatasets(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  const datasets = [{ name: 'corpus', path: 'data/corpus.jsonl', bytes: 20, builtin: false }];
+  const replies = {
+    '/api/datasets': { datasets }, '/api/checkpoints': [], '/api/runs': [],
+    '/api/lora/adapters': [], '/api/hf/adapters': { available: false, adapters: [] },
+    '/api/workspace/status': { corpus: { ready: false }, tokenizer: {}, demos: {}, checkpoints_count: 0 },
+  };
+  const sample = '<img src=x onerror=alert(1)>' + 'x'.repeat(470);
+  const unsafe = sample.slice(0, 28);
+  const records = {
+    pretrain: { text: unsafe },
+    sft: { messages: [{ role: 'system', content: '指示' }, { role: 'user', content: unsafe }, { role: 'assistant', content: '回答' }] },
+    dpo: { prompt: unsafe, chosen: '良い例', rejected: '悪い例' },
+    grpo: { prompt: unsafe, answer: '正解' },
+  };
+  const imports = [];
+  await page.route('**/*', route => {
+    const request = route.request();
+    const { host, pathname } = new URL(request.url());
+    if (host !== 'studio.test') return route.abort();
+    if (!pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname) });
+    }
+    if (pathname === '/api/datasets/validate') {
+      const body = request.postDataJSON();
+      if (body.content === 'bad') return route.fulfill({ status: 422,
+        json: { detail: { line: 2, field: 'messages', message: '配列が必要です。', code: 'messages' } } });
+      const long = body.kind === 'pretrain';
+      const preview = [
+        { line: 1, sample: long ? '{"text":"' + sample.slice(0, 491) : JSON.stringify(records[body.kind]), truncated: long },
+        { line: 2, sample, truncated: true },
+      ];
+      const excerpts = long ? { 1: [['text', sample]] } : {};
+      return route.fulfill({ json: { kind: body.kind, rows: 2, bytes: 1200, preview, excerpts } });
+    }
+    if (pathname === '/api/datasets/import') {
+      const body = request.postDataJSON();
+      imports.push(body);
+      const item = { name: body.name, path: 'data/' + body.name + '.jsonl', bytes: 1200, builtin: false };
+      if (!body.overwrite) datasets.push(item);
+      return route.fulfill({ status: body.overwrite ? 200 : 201, json: { ...item, kind: body.kind, rows: 2, replaced: body.overwrite } });
+    }
+    return route.fulfill({ json: replies[pathname] ?? {} });
+  });
+  const el = id => page.locator('#dataset-' + id);
+  const checkPinned = async (action) => {
+    const scroll = el('scroll');
+    const initial = await scroll.evaluate(node => node.scrollTop);
+    const buttons = [el('close'), el('validate'), el(action)];
+    const bounds = async () => Promise.all(buttons.map(button => button.boundingBox()));
+    const before = await bounds();
+    for (const end of [false, true]) {
+      await scroll.evaluate((node, end) => { node.scrollTop = end ? node.scrollHeight : 0; }, end);
+      assert.deepEqual(await bounds(), before);
+      for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
+      assert(await scroll.evaluate(node => node.scrollWidth <= node.clientWidth));
+    }
+    await scroll.evaluate((node, top) => { node.scrollTop = top; }, initial);
+  };
+  const checkPreview = async labels => {
+    await expect(el('status')).toContainText('✓ 検証済み · 2 件');
+    const card = el('preview').locator('.dataset-card').first();
+    await expect(card.locator('strong')).toContainText('1 行目');
+    await expect(card.locator('.dataset-badge')).toHaveText(labels);
+    await expect(card).toContainText(labels[0] === 'text' ? sample : unsafe);
+    await expect(el('preview').locator('img')).toHaveCount(0);
+    assert(await card.evaluate(node => {
+      const style = getComputedStyle(node);
+      return style.borderStyle === 'solid' && style.backgroundColor !== getComputedStyle(node.closest('dialog')).backgroundColor;
+    }));
+    await checkPinned('save');
+  };
+  const fits = async () => {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await el('dialog').evaluate(dialog => {
+      const buttons = [...dialog.querySelectorAll('button')].filter(button => button.offsetHeight);
+      return dialog.scrollWidth <= dialog.clientWidth && buttons.every((button, i) =>
+        button.offsetHeight >= 44 && (!i || button.getBoundingClientRect().top - buttons[i-1].getBoundingClientRect().bottom >= 8));
+    }));
+  };
+  await page.goto('http://studio.test/#guide');
+  const guide = page.locator('#guide-1 .dataset-open');
+  await guide.focus();
+  await page.keyboard.press('Enter');
+  await expect(el('kind')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(guide).toBeFocused();
+  await guide.click();
+  const filename = 'a'.repeat(180) + '.txt';
+  const buffer = Buffer.from('日本語\r\n');
+  await el('file').setInputFiles({ name: filename, mimeType: 'text/plain', buffer });
+  await expect(el('filename')).toHaveText(filename);
+  await fits();
+  await el('validate').click();
+  await expect(el('confirm')).toBeVisible();
+  await expect(el('fixed')).toBeHidden();
+  await checkPreview(['text']);
+  await expect(el('save')).toBeDisabled();
+  await el('overwrite').check();
+  await el('save').click();
+  await expect(el('use')).toHaveText('工程 2 へ進む');
+  assert.deepEqual(imports[0], { kind: 'pretrain', format: 'txt', content_b64: buffer.toString('base64'), name: 'corpus', overwrite: true });
+  await el('use').click();
+  await expect(page.locator('#guide-2')).toBeVisible();
+  await page.click('#tab-training');
+  for (const [kind, theme] of [['sft', 'dark'], ['dpo', 'light'], ['grpo', 'dark']]) {
+    if (await page.locator('html').getAttribute('data-theme') !== theme) await page.click('#theme-toggle');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    if (kind === 'sft') {
+      await page.click('#tab-guide');
+      await page.locator('#guide-steps button').first().click();
+      await guide.click();
+    } else await page.click('.job-form .dataset-open');
+    await el('kind').selectOption(kind);
+    await expect(el('format')).toHaveValue('jsonl');
+    await expect(el('format')).toBeDisabled();
+    await expect(el('format')).toHaveCSS('opacity', '1');
+    await expect(el('fixed')).toBeVisible();
+    assert(await el('content').evaluate(node => parseFloat(getComputedStyle(node).paddingTop) >= 10));
+    await el('name').fill(kind);
+    await el('content').fill('bad');
+    await el('validate').click();
+    await expect(el('error')).toContainText('2 行目 messages');
+    await expect(el('error')).toBeFocused();
+    await expect(el('save')).toBeDisabled();
+    await el('content').fill('first');
+    await el('validate').click();
+    await expect(el('save')).toBeEnabled();
+    await el('content').fill('edited');
+    await expect(el('preview')).toBeEmpty();
+    await expect(el('status')).toContainText('再検証');
+    await expect(el('save')).toBeDisabled();
+    await el('validate').press('Enter');
+    await expect(el('preview').locator('code')).toHaveText(sample);
+    await expect(el('preview').locator('img')).toHaveCount(0);
+    await checkPreview(kind === 'sft' ? ['system', 'user', 'assistant'] : Object.keys(records[kind]));
+    if (kind === 'dpo') {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await checkPinned('save');
+      await page.setViewportSize({ width: 812, height: 375 });
+      await fits();
+      await page.setViewportSize({ width: 375, height: 812 });
+    }
+    await fits();
+    await el('save').click();
+    const target = 'data/' + kind + '.jsonl';
+    await expect(el('use')).toBeVisible();
+    await checkPinned('use');
+    await expect(el('list')).toContainText(target);
+    await expect(el('options').locator('option[value="' + target + '"]')).toHaveCount(1);
+    assert.deepEqual(imports.at(-1), { kind, format: 'jsonl', content: 'edited', name: kind, overwrite: false });
+    await el('use').click();
+    await expect(page.locator('#tab-training')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('input[name=kind]:checked')).toHaveValue(kind);
+    await expect(page.locator('#f-dataset')).toHaveValue(target);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
+    await checkDatasets(browser);
     await checkRunManagement(browser);
     await checkEvaluation(browser);
     await checkExportChat(browser);

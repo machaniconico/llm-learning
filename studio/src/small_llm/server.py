@@ -17,9 +17,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request as HTTPRequest
 from starlette.types import Receive, Scope, Send
 
-from . import kit, paths
+from . import datasets, kit, paths
 from .benchmark import benchmark_export
 from .config import (
     DATA,
@@ -604,6 +605,75 @@ def workspace_status() -> dict:
         "lora_count": len(lora_adapters()),
         "hf_count": len(hf_adapter_runs()),
     }
+
+
+@app.exception_handler(datasets.DatasetError)
+async def dataset_error(request, exc):
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status)
+
+
+@app.get("/api/datasets")
+def list_datasets() -> dict:
+    return datasets.listing()
+
+
+async def dataset_body(request: HTTPRequest) -> bytearray:
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/json":
+        raise datasets.DatasetError(
+            "unsupported_media_type",
+            "Content-Type は application/json を指定してください。",
+            status=415,
+        )
+    limit = datasets.REQUEST_BYTES
+    too_large = datasets.DatasetError(
+        "request_size", "HTTP 本文は 16 MiB までです。", status=413
+    )
+    length = request.headers.get("content-length")
+    if length is not None:
+        try:
+            size = int(length)
+            if size < 0:
+                raise ValueError
+        except ValueError as exc:
+            raise datasets.DatasetError(
+                "length", "Content-Length が不正です。"
+            ) from exc
+        if size > limit:
+            raise too_large
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > limit:
+            raise too_large
+        raw.extend(chunk)
+    return raw
+
+
+def process_dataset(raw: bytearray, saving: bool):
+    body = datasets.parse_request(raw, saving=saving)
+    info, data = datasets.validate(body)
+    if not saving:
+        return info
+    try:
+        with gpu_slot():
+            result = datasets.save(body, info, data)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        raise datasets.DatasetError(
+            "busy", "GPU 使用中です。処理完了後に再試行してください。", status=409
+        ) from exc
+    return JSONResponse(result, status_code=200 if result["replaced"] else 201)
+
+
+@app.post("/api/datasets/validate")
+async def validate_dataset(request: HTTPRequest):
+    return await run_in_threadpool(process_dataset, await dataset_body(request), False)
+
+
+@app.post("/api/datasets/import")
+async def import_dataset(request: HTTPRequest):
+    return await run_in_threadpool(process_dataset, await dataset_body(request), True)
 
 
 @app.get("/api/kit/status")

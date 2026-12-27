@@ -145,6 +145,19 @@
           </section>
           <section class="stack" id="guide-4" hidden>
             <h3 tabindex="-1">指示に従う対話モデルに仕上げる</h3>
+            <label class="field"><span>事後学習に使うモデル</span><select id="guide-source" aria-describedby="guide-source-type">
+              <option value="">確認中</option>
+            </select></label>
+            <p id="guide-source-type"></p>
+            <button type="button" class="btn" id="guide-merge" hidden>選択中の LoRA をマージする</button>
+            <section class="stack" aria-labelledby="guide-matrix-title">
+              <h4 id="guide-matrix-title">選択中モデルの実行可能マトリクス</h4>
+              <p>実行可はモデル種別の適性を示します。データと環境の準備状況は学習ジョブで確認できます。</p>
+              <ul id="guide-matrix" role="list"></ul>
+              <p id="guide-matrix-status" class="visually-hidden" role="status"></p>
+            </section>
+            <h4>事後学習の種類と効果</h4>
+            <div class="guide-methods"></div>
             <section id="kit" class="stack" aria-labelledby="kit-title">
               <h4 id="kit-title">初心者向け事後学習キット</h4>
               <div class="kit-actions">
@@ -154,16 +167,12 @@
               <div id="kit-data" aria-busy="false"></div>
               <div id="kit-error" role="alert"></div>
               <h4>学習コース</h4>
-              <p>方式を選ぶと Training Monitor のフォームを初期化し、推奨値を入力します。内容を確認して「学習を開始」を押してください。学習後は工程 4 に戻り、LoRA の場合はマージしてから次に進みます。</p>
+              <p>推奨順は SFT（または LoRA を学習してマージ）→ DPO → GRPO です。方式を選ぶと学習ジョブのフォームに推奨値が入ります。</p>
               <div id="kit-course"></div>
               <h4>同じ質問で Before / After を比較</h4>
               <p id="kit-pair"></p>
               <div class="kit-actions" id="kit-questions"></div>
             </section>
-            <h4>4 件のデモで試す</h4>
-            <p>方式ごとにデモを準備し、Training Monitor のフォームを初期化して設定します。</p>
-            <label class="field"><span>元にするチェックポイント</span><select id="guide-source"></select></label>
-            <div class="guide-methods"></div>
             <button class="btn" data-step="5">対話・比較を試す</button>
           </section>
           <section class="stack" id="guide-5" hidden>
@@ -246,6 +255,8 @@
               <label><input type="radio" name="kind" value="grpo"><span>GRPO</span></label>
               <label><input type="radio" name="kind" value="hf-sft"><span>HF SFT</span></label>
             </fieldset>
+            <section id="job-method" aria-labelledby="job-method-title"></section>
+            <p id="job-method-status" class="visually-hidden" role="status"></p>
 
             <fieldset class="presets" data-for="pretrain">
               <legend>プリセット</legend>
@@ -274,7 +285,6 @@
               </label>
             </div>
             <div class="stack" data-for="hf-sft" hidden>
-              <p class="hint hf-hint" role="status" hidden></p>
               <label class="field" for="f-model"><span>ベースモデル（data/hf-models/ 内）</span>
                 <input id="f-model" name="model" value="data/hf-models/qwen2.5-0.5b-instruct" spellcheck="false">
                 <small class="error" id="e-model"></small>

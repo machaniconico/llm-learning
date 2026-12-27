@@ -245,6 +245,7 @@ async function loadEnv() {
     state.env = await api('/api/env');
   } catch {
     list.replaceChildren(h('li', null, h('button', { type: 'button', class: 'btn btn-small', onclick: loadEnv }, icon('refresh'), 'GPU 情報を再取得')));
+    renderJobMethod();
     return;
   }
   const env = state.env;
@@ -256,6 +257,7 @@ async function loadEnv() {
     envBadge('SDPA', Boolean(env.sdpa), env.error),
   );
   renderPresetCards();
+  renderJobMethod();
   renderInspector();
 }
 
@@ -279,7 +281,7 @@ function selectTab(name, focus = false) {
     if (active && focus) tab.focus();
   }
   if (name !== 'tokenizer') pauseBpe();
-  if (name === 'guide') refreshGuide();
+  if (name === 'guide' || name === 'training') refreshGuide();
   if (name === 'inspector') refreshExports();
   history.replaceState(null, '', `#${name}`);
 }
@@ -1004,7 +1006,7 @@ async function pollJob() {
     return;
   }
   if (job.status !== 'failed' && state.runId === job.run_id) selectRun(job.run_id);
-  if (currentTab() === 'guide') refreshGuide();
+  if (['guide', 'training'].includes(currentTab())) refreshGuide();
   else refreshCheckpoints();
 }
 
@@ -1024,7 +1026,7 @@ function jobKind() {
   return $('input[name="kind"]:checked').value;
 }
 
-function syncJobKind() {
+function syncJobKind(updateMethod = true) {
   const kind = jobKind();
   const preference = kind === 'dpo' || kind === 'grpo';
   for (const el of $$('.job-form [data-for]')) el.hidden = !el.dataset.for.split(' ').includes(kind);
@@ -1040,6 +1042,7 @@ function syncJobKind() {
     if (!input.dataset.dirty) input.value = value;
   }
   clearFormErrors();
+  if (updateMethod) renderJobMethod();
 }
 
 function clearFormErrors(scope = 'job') {
@@ -1212,11 +1215,12 @@ function bindTraining() {
   $('#runs-refresh').addEventListener('click', async () => {
     const before = state.runId;
     await refreshRuns();
-    refreshCheckpoints();
+    refreshGuide();
     if (before && before === state.runId) selectRun(before);
   });
   $('#table-details').addEventListener('toggle', () => { if ($('#table-details').open) renderTable(); });
   const form = $('#job-form');
+  const readinessFields = new Set(['preset', 'source', 'source_which', 'reference', 'reference_which', 'model', 'dataset']);
   form.addEventListener('submit', submitJob);
   form.addEventListener('input', (event) => {
     const input = event.target;
@@ -1226,6 +1230,7 @@ function bindTraining() {
       input.removeAttribute('aria-invalid');
       $(`#e-${input.name}`).textContent = '';
     }
+    if (readinessFields.has(input.name)) renderJobMethod();
   });
   renderPresetCards();
 }
@@ -1235,18 +1240,19 @@ function bindTraining() {
 const ckptKey = (c) => `${c.run_id}/${c.which}`;
 const selectedCheckpoint = () => state.checkpoints.find((c) => ckptKey(c) === $('#ckpt-select').value);
 let checkpointsKey = null;
+let modelRevision = 0;
+const posttrainModels = { adapters: [], customError: false, adapterError: false, hf: null, pending: true };
 
-async function refreshAdapters() {
+function renderAdapters(runs, failed) {
   const select = $('#adapter-run');
   const button = $('#merge-form button');
-  try {
-    const runs = await api('/api/lora/adapters');
+  if (!failed) {
     const previous = select.value;
     select.replaceChildren(...(runs.length ? runs.map((id) => h('option', { value: id }, id))
       : [h('option', { value: '' }, '保存済みの LoRA なし')]));
     if (runs.includes(previous)) select.value = previous;
     select.disabled = !runs.length;
-  } catch {
+  } else {
     select.replaceChildren(h('option', { value: '' }, '取得失敗。Run 一覧を更新してください'));
     select.disabled = true;
   }
@@ -1254,27 +1260,43 @@ async function refreshAdapters() {
 }
 
 async function refreshCheckpoints() {
-  const [custom, hf] = await Promise.allSettled([api('/api/checkpoints'), api('/api/hf/adapters'), refreshAdapters()]);
-  const list = custom.value ?? [];
+  const revision = ++modelRevision;
+  posttrainModels.pending = true;
+  renderGuideMatrix();
+  renderJobMethod();
+  const [custom, hf, lora] = await Promise.allSettled([
+    api('/api/checkpoints'), api('/api/hf/adapters'), api('/api/lora/adapters'),
+  ]);
+  if (revision !== modelRevision) return;
+  Object.assign(posttrainModels, {
+    pending: false, customError: custom.status === 'rejected', adapterError: lora.status === 'rejected',
+    adapters: lora.value ?? posttrainModels.adapters, hf: hf.value?.available ?? null,
+  });
+  renderAdapters(posttrainModels.adapters, posttrainModels.adapterError);
+  const list = custom.value ?? state.checkpoints.filter((c) => c.which !== 'HF');
   exportSources(list, custom.reason);
   for (const hint of $$('.hf-hint')) {
     hint.hidden = Boolean(hf.value?.available);
     hint.textContent = hf.status === 'rejected' ? 'HF の利用状況を取得できません。Run 一覧を更新してください。'
       : 'HF を使うには uv run --extra hf llm studio で再起動してください。';
   }
-  const adapters = hf.value?.available ? hf.value.adapters.map((run_id) => ({ run_id, which: 'HF' })) : [];
-  if (custom.status === 'rejected' && !adapters.length) {
-    if (checkpointsKey === null) $('#chat-error').replaceChildren(errorNotice(custom.reason));
-    return;
-  }
+  const adapters = hf.value?.available ? hf.value.adapters.map((run_id) => ({ run_id, which: 'HF' }))
+    : hf.status === 'rejected' ? state.checkpoints.filter((c) => c.which === 'HF') : [];
   const key = JSON.stringify([list, adapters]);
-  if (key === checkpointsKey) return;
-  if (checkpointsKey === null) $('#chat-error').replaceChildren();
-  checkpointsKey = key;
   const attentionSelect = $('#attn-ckpt');
   const previousAttentionKey = attentionSelect.value;
   const previousAttentionStep = state.checkpoints.find((c) => ckptKey(c) === previousAttentionKey)?.step;
   state.checkpoints = [...list, ...adapters];
+  updateGuideSources(list);
+  syncGuideControls();
+  renderJobMethod();
+  if (custom.status === 'rejected' && !list.length && !adapters.length && checkpointsKey === null) {
+    $('#chat-error').replaceChildren(errorNotice(custom.reason));
+    return;
+  }
+  if (key === checkpointsKey) return;
+  if (checkpointsKey === null) $('#chat-error').replaceChildren();
+  checkpointsKey = key;
   const sources = [...new Set(list.map((c) => c.run_id))];
   $('#source-list').replaceChildren(...sources.map((id) => h('option', { value: id })));
   for (const select of [$('#ckpt-select'), $('#compare-ckpt'), $('#insp-ckpt'), attentionSelect]) {
@@ -2598,7 +2620,7 @@ function init() {
 
   loadEnv();
   refreshRuns();
-  if (currentTab() !== 'guide') refreshCheckpoints();
+  if (!['guide', 'training'].includes(currentTab())) refreshCheckpoints();
   if (state.job) {
     renderJob();
     pollJob();
@@ -2607,7 +2629,7 @@ function init() {
   setInterval(() => {
     if (!document.hidden && currentTab() === 'training' && state.job?.status !== 'running') refreshRuns();
   }, 8000);
-  addEventListener('focus', () => currentTab() === 'guide' ? refreshGuide() : refreshCheckpoints());
+  addEventListener('focus', () => ['guide', 'training'].includes(currentTab()) ? refreshGuide() : refreshCheckpoints());
 }
 
 /* ================= 可視化 ================= */
@@ -2779,15 +2801,265 @@ function bindVisualizations() {
 
 /* ================= 0から構築 ================= */
 
-const guide = { step: 1, workspace: null, busy: false, sequence: 0 };
+const methods = {
+  pretrain: {
+    name: 'Pretrain', effect: 'テキストの続きを学び、言葉のつながりを覚えます。',
+    inputs: 'プリセット、学習済み辞書、前処理済みの学習・検証データ',
+  },
+  sft: {
+    name: 'SFT', effect: 'お手本の返答を学び、指示に沿って答えるよう調整します。',
+    inputs: '自作フルモデルと学習時の辞書、会話 JSONL',
+    fields: 'messages', example: ['質問の続きを書く', '質問に答える'],
+  },
+  lora: {
+    name: 'LoRA', effect: '本体を固定し、少ない学習パラメータで SFT します。',
+    inputs: '自作フルモデルと学習時の辞書、会話 JSONL',
+    fields: 'messages', example: ['自由な書式で答える', '指定の書式で答える'],
+  },
+  dpo: {
+    name: 'DPO', effect: '同じ質問への回答を比較して、好ましい方を選びやすくします。',
+    inputs: '自作フルモデルと学習時の辞書、同じ構成の参照モデル、良悪ペアの JSONL',
+    fields: 'prompt / chosen / rejected', example: ['長く説明する', '要点から答える'],
+  },
+  grpo: {
+    name: 'GRPO', effect: '複数の回答候補を生成し、正解判定の報酬で調整します。',
+    inputs: '自作フルモデルと学習時の辞書、同じ構成の参照モデル、正解つき問題の JSONL',
+    fields: 'prompt / answer', example: ['8 + 9 に「16」', '8 + 9 に「17」'],
+  },
+  'hf-sft': {
+    name: 'HF SFT', effect: 'ローカルの HF ベースを LoRA で会話タスクに適応させます。',
+    inputs: 'HF extra、data/hf-models/ 内のベースモデル、会話 JSONL',
+    fields: 'messages', example: ['通常文で返す', '指定された JSON 形式で返す'],
+  },
+};
+const guideMethods = Object.keys(methods).filter((method) => method !== 'pretrain');
+const dataKind = (method) => ['lora', 'hf-sft'].includes(method) ? 'sft' : method;
+const isPreference = (method) => method === 'dpo' || method === 'grpo';
+const ready = (reason) => ({ state: 'ready', label: '実行可', reason });
+const caution = (reason, label = '要準備') => ({ state: 'caution', label, reason });
+const unsupported = (reason) => ({ state: 'unsupported', label: '対象外', reason });
+const unchecked = (reason) => caution(reason, '未確認');
+const checking = () => caution('最新の準備状況を取得しています。', '確認中');
+const unavailable = (subject) => unchecked(`${subject}を取得できません。準備状況を更新してください。`);
+const mergeRequired = (method) => caution(
+  `学習時の元モデルと辞書を用意し、先にフルモデルへマージしてください。${method === 'lora' ? 'マージしたモデルに新しい LoRA を学習できます。' : ''}`, '要マージ');
+const preferSft = () => caution('実行できます。先に SFT を推奨します。', 'SFT推奨');
+
+function methodDetails({ effect, inputs, fields, example }) {
+  return [
+    h('p', null, effect),
+    h('p', { class: 'method-inputs' }, h('strong', null, '必要な入力　'), inputs,
+      ...(fields ? ['（', h('code', null, fields), '）'] : [])),
+    example && h('p', { class: 'method-example' }, h('strong', null, '学習で目指す変化　'), example.join(' → ')),
+  ];
+}
+
+function readinessBadge({ state, label }) {
+  const symbol = { ready: 'check', caution: 'alert', unsupported: 'x' };
+  return h('span', { class: 'method-badge', 'data-state': state }, icon(symbol[state]), label);
+}
+
+function announceReadiness(target, message) {
+  if (target.textContent !== message) target.textContent = message;
+}
+
+const guide = { step: 1, workspace: null, workspaceStatus: 'loading', busy: false, sequence: 0 };
 const guideSteps = ['コーパス準備', 'トークナイザー学習', '事前学習', '事後学習', '対話・比較・観察'];
 
-const kit = { report: null, pending: false, revision: 0 };
+const kit = { report: null, pending: false, failed: false, revision: 0 };
 const courses = [
   ['sft', '1　お手本をまねる', 'Loss と Val loss で学習用と検証用の誤差を比べます。LoRA では学習対象パラメータ数にも注目しましょう。'],
   ['dpo', '2　好ましい回答を選ぶ', 'Margin は良い回答と悪い回答の評価差、Accuracy は良い回答が上回った割合です。'],
   ['grpo', '3　正解を報酬にする', 'Reward と Val reward で正解率を比べます。Zero adv は候補間で報酬に差がなかった割合です。'],
 ];
+
+const hfGuideSource = 'hf-base';
+const selectedGuideModel = (list = state.checkpoints) => list.find((c) =>
+  c.which !== 'HF' && ckptKey(c) === $('#guide-source').value);
+
+function updateGuideSources(models) {
+  const source = $('#guide-source');
+  const previous = source.value;
+  const adapters = posttrainModels.adapters.map((run) => h('option', { value: `${run}/adapter` }, `${run} / LoRA`));
+  const options = models.map((c) => h('option', { value: ckptKey(c) }, `${c.run_id} / ${c.which} (step ${c.step})`));
+  options.push(...adapters);
+  if (!options.length) options.push(h('option', { value: '' },
+    posttrainModels.customError || posttrainModels.adapterError ? '取得できません' : '選べる自作モデルはありません'));
+  options.push(h('option', { value: hfGuideSource }, 'HF ベースモデル（種別案内）'));
+  const preferred = models.find((c) => ckptKey(c) === previous)
+    ?? models.find((c) => c.run_id === state.runId && c.which === 'latest')
+    ?? models.find((c) => c.which === 'latest') ?? models[0];
+  if (source.dataset.chosen && !options.some((option) => option.value === previous)) delete source.dataset.chosen;
+  const value = source.dataset.chosen ? previous : preferred ? ckptKey(preferred) : options[0].value;
+  source.replaceChildren(...options);
+  source.value = value;
+}
+
+function modelSuitability(method, type) {
+  if (type === 'hf') return method === 'hf-sft'
+    ? caution('HF extra を有効にし、ローカルモデルを指定してください。')
+    : unsupported(method === 'lora' ? 'HF ベースには HF SFT を使います。' : '自作フルモデルを選んでください。');
+  if (type === 'loading') return checking();
+  if (type === 'error') return unavailable('モデル一覧');
+  if (type === 'empty') return caution(method === 'hf-sft' ? 'HF ベースを data/hf-models/ に用意してください。'
+    : isPreference(method) ? '工程 3 でフルモデルを保存し、先に SFT を推奨します。'
+      : '工程 3 でフルモデルを保存してください。');
+  if (method === 'hf-sft') return unsupported('data/hf-models/ の HF ベースを使います。');
+  if (type === 'adapter') return mergeRequired(method);
+  if (type === 'base' && isPreference(method)) return preferSft();
+  return ready({
+    sft: type === 'posttrained' ? '会話データで追加調整できます。' : '会話データで全体を調整できます。',
+    lora: type === 'posttrained' ? '新しい LoRA を学習できます。' : '本体を固定して追加重みを学習できます。',
+    dpo: '良悪ペアで好みを調整できます。',
+    grpo: '正解つき問題で報酬学習できます。',
+  }[method]);
+}
+
+function renderGuideMatrix() {
+  const source = $('#guide-source').value;
+  const model = selectedGuideModel();
+  const type = source === hfGuideSource ? 'hf' : posttrainModels.pending ? 'loading'
+    : posttrainModels.customError || posttrainModels.adapterError ? 'error'
+      : model ? model.posttrained ? 'posttrained' : 'base' : source.endsWith('/adapter') ? 'adapter' : 'empty';
+  const heading = {
+    hf: 'HF ベースモデル（種別案内）', loading: 'モデル一覧を確認中',
+    error: 'モデル一覧を取得できません。準備状況を更新してください。',
+    posttrained: '事後学習済みフルモデル', base: '事前学習済みフルモデル',
+    adapter: '未マージ LoRA（自作）', empty: 'モデル未作成',
+  }[type];
+  const selected = source && source !== hfGuideSource ? ` · ${source}` : '';
+  const typeLabel = $('#guide-source-type');
+  if (typeLabel.textContent === heading + selected) return;
+  typeLabel.textContent = heading + selected;
+  const checks = guideMethods.map((method) => [method, modelSuitability(method, type)]);
+  $('#guide-matrix').replaceChildren(...checks.map(([method, result]) => h('li', { 'data-compatibility': method },
+    h('strong', null, methods[method].name), readinessBadge(result), h('p', { class: 'method-reason' }, result.reason))));
+  const summary = ['base', 'posttrained', 'adapter', 'hf', 'empty'].includes(type)
+    ? checks.map(([method, result]) => `${methods[method].name} ${result.label}`).join('、') : '';
+  announceReadiness($('#guide-matrix-status'), [heading, summary].filter(Boolean).join('。'));
+}
+
+function pretrainReadiness() {
+  if (guide.workspaceStatus === 'loading') return checking();
+  if (guide.workspaceStatus === 'error') return unavailable('前処理の状態');
+  const tokenizer = guide.workspace?.tokenizer;
+  if (!tokenizer?.ready) return caution('工程 2 で辞書と学習・検証の前処理済みデータを用意してください。');
+  const preset = $('input[name="preset"]:checked')?.value ?? 'nano';
+  const min = presetConfig(preset).context_len + 1;
+  const { train_tokens: train, val_tokens: val } = tokenizer;
+  const counts = `学習 ${fmtInt(train)} / 検証 ${fmtInt(val)}。`;
+  if (Math.min(train, val) < min) return caution(`${counts}両方に ${fmtInt(min)} トークン以上必要です。`);
+  if (!state.env) return unchecked('実行環境を確認してください。CPU でも実行できます。');
+  return ready(`${counts}${state.env.device === 'cuda' ? 'CUDA' : 'CPU'} で実行できます。`);
+}
+
+function datasetReadiness(method, path) {
+  const kind = dataKind(method);
+  const item = kit.report?.datasets?.[kind];
+  if (!path.endsWith('.jsonl')) return caution('data/ 内の .jsonl ファイルを指定してください。');
+  if (path === (item?.path ?? `data/${kind}-kit.jsonl`)) {
+    if (kit.pending) return checking();
+    if (kit.failed) return unavailable('キット教材の状態');
+    if (!item) return checking();
+    if (item.state === 'ready') return null;
+    const reason = {
+      missing: 'キット教材が未作成です。工程 4 の「教材を一括準備」を実行してください。',
+      invalid: 'キット教材の内容に問題があります。工程 4 の修復案内を確認してください。',
+      unsafe: 'キット教材の保存先に問題があります。工程 4 の保存先案内を確認してください。',
+      unreadable: 'キット教材を読み取れません。data/ の権限を確認してください。',
+    };
+    return caution(reason[item.state] ?? '工程 4 でキット教材の状態を確認してください。');
+  }
+  if (path === `data/${kind}-demo.jsonl`) {
+    if (guide.workspaceStatus === 'error') return unavailable('デモデータの状態');
+    const exists = guide.workspace?.demos?.[kind];
+    if (exists === undefined) return guide.workspaceStatus === 'loading'
+      ? checking() : unchecked('デモデータの準備状況は未確認です。');
+    return exists ? null : caution('デモデータが未作成です。工程 4 の解説カードから準備してください。');
+  }
+  return unchecked('指定した JSONL の実在・形式は未確認です。');
+}
+
+function checkpointReadiness(list, run, which, label, method) {
+  if (!run) return caution(`${label}の Run を指定してください。`);
+  if (posttrainModels.customError) return unavailable('チェックポイント一覧');
+  if (list.some((c) => c.run_id === run && c.which === which)) return null;
+  if (posttrainModels.pending) return checking();
+  if (which === 'best' && list.some((c) => c.run_id === run && c.which === 'latest')) {
+    return caution(`${label}の best がありません。latest を選んでください。`);
+  }
+  if (!list.some((c) => c.run_id === run) && posttrainModels.adapters.includes(run)) return mergeRequired(method);
+  if (posttrainModels.adapterError) return unavailable('LoRA アダプター一覧');
+  return caution(`${label}に指定の Run／チェックポイントが一覧にありません。`);
+}
+
+function jobReadiness(method, list, input) {
+  if (method === 'pretrain') return pretrainReadiness();
+  const dataset = datasetReadiness(method, input('dataset'));
+  const preparation = (result) => result?.label === '要準備' || result?.label === '要マージ';
+  if (method === 'hf-sft') {
+    const model = input('model');
+    const parts = model.split('/').filter((part) => part && part !== '.');
+    const hfPath = !model.startsWith('/') && parts[0] === 'data' && parts[1] === 'hf-models' &&
+      parts.length > 2 && !parts.includes('..');
+    if (model && !hfPath) {
+      return unsupported('HF SFT には data/hf-models/ 内の HF ベースモデルを指定してください。');
+    }
+    if (posttrainModels.hf === false) return caution('HF extra が必要です。uv run --extra hf llm studio で再起動してください。');
+    if (!model) return caution('data/hf-models/ 内のベースモデルを指定してください。');
+    if (preparation(dataset)) return dataset;
+    if (posttrainModels.hf === null) return posttrainModels.pending ? checking() : unavailable('HF extra の状態');
+    const hf = unchecked('HF フォルダーの実在、safetensors、チャットテンプレートと EOS は未確認です。');
+    return dataset ? unchecked(hf.reason + dataset.reason) : hf;
+  }
+  const run = input('source');
+  const which = input('source_which');
+  const source = list.find((c) => c.run_id === run && c.which === which);
+  const model = checkpointReadiness(list, run, which, '学習元', method);
+  const refRun = input('reference');
+  const refWhich = input('reference_which') || (refRun ? 'latest' : which);
+  const reference = isPreference(method) ? checkpointReadiness(list, refRun || run, refWhich, '参照先', method) : null;
+  if (preparation(model)) return model;
+  if (preparation(reference)) return reference;
+  const refModel = reference || !isPreference(method) ? null : list.find((c) => c.run_id === (refRun || run) && c.which === refWhich);
+  if (!model && source?.config && refModel?.config && Object.entries(source.config).some(([key, value]) =>
+    Object.hasOwn(refModel.config, key) && refModel.config[key] !== value)) {
+    return caution('学習元と参照先のモデル構成が一致しません。構成が同じチェックポイントを選んでください。');
+  }
+  if (guide.workspaceStatus === 'loading') return model ?? reference ?? checking();
+  if (guide.workspaceStatus === 'error') return model ?? reference ?? unavailable('辞書の準備状況');
+  const vocab = guide.workspace?.tokenizer?.vocab_size;
+  if (vocab == null) return caution('トークナイザーが未準備です。工程 2 で辞書を用意してください。');
+  if (!model && vocab && source?.config?.vocab_size && source.config.vocab_size !== vocab) {
+    return caution('学習元と辞書の語彙サイズが一致しません。学習時と同じ辞書を用意してください。');
+  }
+  if (preparation(dataset)) return dataset;
+  return model ?? reference ?? dataset ?? {
+    ...unchecked('学習時と同じ辞書が必要です。辞書の指紋一致は未確認です。'),
+    recommendSft: isPreference(method) && !source.posttrained,
+  };
+}
+
+function renderJobMethod() {
+  const list = state.checkpoints.filter((c) => c.which !== 'HF');
+  const form = $('#job-form');
+  const input = (name) => form.elements[name].value.trim();
+  const kind = jobKind();
+  const method = kind === 'sft' && form.elements.lora.checked ? 'lora' : kind;
+  const info = methods[method];
+  const result = jobReadiness(method, list, input);
+  const subject = kind === 'pretrain' ? '' : [kind === 'hf-sft' ? input('model')
+    : input('source') && `${input('source')}/${input('source_which')}`, input('dataset')].filter(Boolean).join(' · ');
+  $('#job-method').replaceChildren(...[
+    h('div', { class: 'method-heading' }, h('h3', { id: 'job-method-title' }, method === 'lora' ? 'SFT + LoRA' : info.name),
+      readinessBadge(result)),
+    h('p', { class: 'method-reason' }, result.reason),
+    result.recommendSft && h('p', { class: 'method-reason' }, '事前学習済みモデルから実行できます。先に SFT を推奨します。'),
+    subject && h('p', { class: 'method-subject' }, subject),
+    ...methodDetails(info),
+  ].filter(Boolean));
+  announceReadiness($('#job-method-status'), `${info.name}、${result.label}。${result.reason}`);
+}
 
 function kitModels() {
   const runs = new Map();
@@ -2800,7 +3072,7 @@ function kitModels() {
   const fallback = base.find((c) => c.run_id === 'pretrain') ?? base.find((c) => c.run_id === state.runId) ?? base[0];
   const guideSource = $('#guide-source');
   const selected = guideSource.dataset.chosen
-    ? state.checkpoints.find((c) => c.which !== 'HF' && ckptKey(c) === guideSource.value)
+    ? selectedGuideModel()
     : undefined;
   const sft = selected ?? fallback;
   return {
@@ -2885,17 +3157,24 @@ async function loadKit(prepare = false) {
   syncGuideControls();
   try {
     const report = prepare ? await api('/api/kit/prepare', { body: {} }) : await api('/api/kit/status');
-    if (revision === kit.revision) renderKit(report);
+    if (revision === kit.revision) {
+      kit.failed = false;
+      renderKit(report);
+    }
     return report.ready;
   } catch (error) {
     const report = prepare ? await api('/api/kit/status').catch(() => null) : kit.report;
-    if (revision === kit.revision) renderKit(report, error);
+    if (revision === kit.revision) {
+      kit.failed = !prepare || !report;
+      renderKit(report, error);
+    }
     return false;
   } finally {
     if (revision === kit.revision) {
       kit.pending = false;
       $('#kit-data').setAttribute('aria-busy', 'false');
       syncGuideControls();
+      renderJobMethod();
     }
   }
 }
@@ -2924,14 +3203,8 @@ function bindKit() {
     syncGuideControls();
   });
   const action = (method, label) => h('button', { class: 'btn', 'data-course': method, onclick: () => configureCourse(method) }, label);
-  const merge = h('button', { class: 'btn', id: 'kit-merge', onclick: () => {
-    $('#job-form').elements.kind.value = 'sft';
-    syncJobKind();
-    selectTab('training', true);
-    $('#adapter-run').value = kitAdapter();
-    $('#merge-id').value = nextRunId('kit-sft');
-    $('#merge-id').focus();
-  } }, 'LoRA をマージする');
+  const merge = h('button', { class: 'btn', id: 'kit-merge', onclick: () => openMerge(kitAdapter(), 'kit-sft') },
+    'LoRA をマージする');
   for (const [kind, title, text] of courses) {
     $('#kit-course').append(h('div', { class: 'kit-step' },
       h('div', null, h('strong', null, title), h('p', null, text), h('small', { id: 'kit-source-' + kind })),
@@ -2941,6 +3214,15 @@ function bindKit() {
   for (const question of ['お昼ですね、こんにちは。', '地球は何の周りを回る？', '虹とは？ 短く説明して。', '8＋9は？', '等差数列 3, 5, 7, ? 答えは数字だけ。']) {
     $('#kit-questions').append(h('button', { class: 'btn', onclick: () => openGuideTool('compare', question) }, question));
   }
+}
+
+function openMerge(run, target) {
+  $('#job-form').elements.kind.value = 'sft';
+  syncJobKind();
+  selectTab('training', true);
+  $('#adapter-run').value = run;
+  $('#merge-id').value = nextRunId(target);
+  $('#merge-id').focus();
 }
 
 function showGuideStep(step) {
@@ -2957,6 +3239,7 @@ function showGuideStep(step) {
 function syncGuideControls() {
   const busy = guide.busy || kit.pending || state.job?.status === 'running';
   syncKit(busy);
+  renderGuideMatrix();
   const data = guide.workspace;
   const length = presetConfig($('#guide-preset').value).context_len;
   const tooShort = Math.min(data?.tokenizer.train_tokens, data?.tokenizer.val_tokens) <= length;
@@ -2965,14 +3248,19 @@ function syncGuideControls() {
     data?.corpus.ready ? '' : '工程 1 でデモ以外のコーパスを準備してください。',
     !data?.tokenizer.ready ? '工程 2 でトークナイザーを学習してください。'
       : tooShort ? `学習・検証の両方に ${fmtInt(length + 1)} トークン以上必要です。工程 1 で件数を増やし、工程 2 をやり直してください。` : '',
-    $('#guide-source').value ? '' : '工程 3 でチェックポイントを保存してください。',
   ];
   $('#guide-requirement').textContent = state.job?.status === 'running'
     ? `${state.job.run_id} を実行中です。終了後に次の処理を開始できます。` : needs[guide.step - 1] || '';
   $('#guide-data button').disabled = busy;
   $('#guide-tokenizer button').disabled = busy || Boolean(needs[1]);
   $('#guide-pretrain button').disabled = busy || Boolean(needs[2]);
-  for (const button of $$('.guide-methods button')) button.disabled = busy || Boolean(needs[3]);
+  for (const button of $$('[data-method]', $('#guide-4'))) {
+    button.disabled = button.dataset.method !== 'hf-sft' &&
+      (busy || posttrainModels.customError || !selectedGuideModel());
+  }
+  const adapter = $('#guide-source').value.endsWith('/adapter');
+  $('#guide-merge').hidden = !adapter;
+  $('#guide-merge').disabled = busy || posttrainModels.adapterError;
 }
 
 function nextRunId(baseId) {
@@ -3004,43 +3292,41 @@ async function refreshGuide() {
       tokenizer.ready ? `語彙 ${fmtInt(tokenizer.vocab_size)} · 学習 ${fmtInt(tokenizer.train_tokens)} / 検証 ${fmtInt(tokenizer.val_tokens)} トークン` : '辞書未準備',
       `チェックポイント ${checkpoints_count} 件`,
     ].join(' · ');
-    const source = $('#guide-source');
-    const previous = source.value;
-    source.replaceChildren(...models.map((c) => h('option', { value: ckptKey(c) }, `${c.run_id} / ${c.which} (step ${c.step})`)));
-    if (models.length) {
-      const preferred = models.find((c) => ckptKey(c) === previous)
-        ?? models.find((c) => c.run_id === state.runId && c.which === 'latest')
-        ?? models.find((c) => c.which === 'latest') ?? models[0];
-      source.value = ckptKey(preferred);
-    }
-    source.disabled = !models.length;
     $('#guide-1 [data-step]').hidden = !corpus.ready;
     for (const button of $$('#guide-2 .btn:not(.btn-primary)')) button.hidden = !tokenizer.ready;
     $('#guide-3 [data-step]').hidden = !models.length;
     if (!$('#guide-run').dataset.dirty) $('#guide-run').value = nextRunId('pretrain');
-    const first = !guide.workspace;
     guide.workspace = data;
-    showGuideStep(first && !guide.chosen ? (next < 0 ? 5 : next + 1) : guide.step);
+    guide.workspaceStatus = 'ready';
+    if (currentTab() === 'guide' && !guide.initialized) {
+      guide.initialized = true;
+      if (!guide.chosen) showGuideStep(next < 0 ? 5 : next + 1);
+    }
+    syncGuideControls();
   } catch (error) {
-    if (sequence === guide.sequence) summary.textContent = `準備状況を更新してください（${error.message}）`;
+    if (sequence !== guide.sequence) return;
+    guide.workspaceStatus = 'error';
+    summary.textContent = `準備状況を更新してください（${error.message}）`;
   }
+  renderJobMethod();
 }
 
-function configurePosttraining(method, source, settings = {}) {
+function configurePosttraining(method, source = '', settings = {}) {
   const form = $('#job-form');
   form.reset();
   for (const input of $$('[data-dirty]', form)) delete input.dataset.dirty;
   form.elements.kind.value = method === 'lora' ? 'sft' : method;
   form.elements.lora.checked = method === 'lora';
-  syncJobKind();
+  syncJobKind(false);
   const [run, which] = source.split('/');
-  const values = { source: run, source_which: which, run_id: settings.run_id ?? nextRunId(method), ...settings };
+  const values = { ...(source && { source: run, source_which: which }), run_id: nextRunId(method), ...settings };
   for (const [name, value] of Object.entries(values)) {
     form.elements[name].value = value;
     form.elements[name].dataset.dirty = '1';
   }
   selectTab('training', true);
-  $('#f-source').focus();
+  renderJobMethod();
+  $(method === 'hf-sft' ? '#f-model' : '#f-source').focus();
   form.scrollIntoView({ block: 'start' });
 }
 
@@ -3103,6 +3389,7 @@ function openGuideTool(tool, question) {
 
 function bindGuide() {
   bindKit();
+  $('#guide-merge').addEventListener('click', () => openMerge($('#guide-source').value.split('/')[0], 'merged'));
   guideSteps.forEach((name, i) => {
     $('#guide-steps').append(h('button', { class: 'btn', 'data-step': i + 1, 'aria-controls': `guide-${i + 1}` },
       h('b', null, `0${i + 1}`), name, h('small', null, '確認中')));
@@ -3150,17 +3437,13 @@ function bindGuide() {
       guideJob(kind, read());
     });
   }
-  for (const [name, text] of [
-    ['SFT', '質問に対するお手本の回答をまねて、指示に沿った会話の形を覚えます。'],
-    ['LoRA', '元の重みを固定し、小さな追加パラメータだけを学習してメモリを節約します。学習後は元のモデルにマージして使います。'],
-    ['DPO', '同じ質問への良い回答と悪い回答を比べ、良い方を選びやすく調整します。'],
-    ['GRPO', '自分で複数の回答を作り、正解判定の報酬を比べて、よりよい答え方を学びます。'],
-  ]) {
-    const method = name.toLowerCase();
-    const demo = method === 'lora' ? 'sft' : method;
-    $('.guide-methods').append(h('article', { class: 'panel stack' }, h('h4', null, name), h('p', null, text),
-      h('button', { class: 'btn', 'data-method': method, onclick: () => guideJob('data', { name: `${demo}-demo` }, method) },
-        'デモデータを準備して Training Monitor のフォームへ設定')));
+  for (const method of guideMethods) {
+    const info = methods[method];
+    const hf = method === 'hf-sft';
+    $('.guide-methods').append(h('article', { class: 'panel stack' }, h('h4', null, info.name), ...methodDetails(info),
+      h('button', { class: 'btn', 'data-method': method, onclick: hf ? () => configurePosttraining(method)
+        : () => guideJob('data', { name: `${dataKind(method)}-demo` }, method) },
+      hf ? 'HF SFT のフォームを開く' : '4 件のデモを準備してフォームへ設定')));
   }
   showGuideStep(1);
 }

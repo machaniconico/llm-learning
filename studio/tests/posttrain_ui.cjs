@@ -534,7 +534,7 @@ async function checkKit(browser) {
   });
   await page.goto('http://studio.test/#guide');
   await page.click('#guide-steps [data-step="4"]');
-  await page.getByText(/未作成/).first().waitFor();
+  await page.locator('#kit-data').getByText(/未作成/).first().waitFor();
   assert.equal(await page.locator('#kit-questions button:disabled').count(), 5);
   assert(await page.isDisabled('[data-course=sft]'));
   const prior = reads;
@@ -569,7 +569,7 @@ async function checkKit(browser) {
   ready = false;
   await page.click('#guide-refresh');
   await page.locator('#kit-source-sft').getByText(/pretrain\/best/).waitFor();
-  await page.getByText(/未作成/).first().waitFor();
+  await page.locator('#kit-data').getByText(/未作成/).first().waitFor();
   assert(await page.isDisabled('[data-course=dpo]'));
   assert(await page.isDisabled('[data-course=grpo]'));
   assert.equal(await page.locator('#kit-questions button:disabled').count(), 5);
@@ -865,7 +865,274 @@ async function checkExport(browser) {
   await page.close();
 }
 
+async function checkMethodReadiness(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const longRun = 'pretrain-' + 'a'.repeat(70);
+  const model = (run_id, which, posttrained = false, context_len = 512) =>
+    ({ run_id, which, posttrained, step: 1, config: { context_len, vocab_size: 8192 } });
+  const models = [];
+  const adapters = [];
+  let tokenizer = { ready: true, train_tokens: 513, val_tokens: 512, vocab_size: 8192 };
+  const demos = { sft: false, dpo: true, grpo: true };
+  const kitData = { sft: { state: 'missing', path: 'data/sft-kit.jsonl' } };
+  let hf = false;
+  let failed = false;
+  let mergeRequest;
+  await page.route('**/*', (route) => {
+    const { host, pathname } = new URL(route.request().url());
+    if (host !== 'studio.test') return route.abort();
+    if (!pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname) });
+    }
+    if (pathname === '/api/checkpoints' && failed) return route.fulfill({ status: 503, json: { detail: 'unavailable' } });
+    if (pathname === '/api/lora/merge') {
+      mergeRequest = route.request().postDataJSON();
+      models.push(model(mergeRequest.run_id, 'latest', true));
+      return route.fulfill({ json: {} });
+    }
+    const replies = {
+      '/api/env': { device: 'cpu' }, '/api/checkpoints': models, '/api/runs': [],
+      '/api/lora/adapters': adapters, '/api/hf/adapters': { available: hf, adapters: [] },
+      '/api/workspace/status': { corpus: { ready: true, docs: 1, bytes: 128 }, tokenizer, demos,
+        checkpoints_count: models.length, lora_count: adapters.length, hf_count: 0 },
+      '/api/kit/status': { ready: false, datasets: kitData },
+    };
+    return route.fulfill({ json: replies[pathname] ?? {} });
+  });
+  const card = page.locator('#job-method');
+  const reason = card.locator('.method-reason').first();
+  const jobReason = (pattern) => reason.getByText(pattern).waitFor();
+  const chooseKind = (kind) => page.locator(`input[name=kind][value="${kind}"]`).check();
+  const source = page.locator('#guide-source');
+  const type = page.locator('#guide-source-type');
+  const matrix = page.locator('#guide-matrix');
+  const guideType = (pattern) => type.getByText(pattern).waitFor();
+  const badges = () => matrix.locator('.method-badge').allTextContents();
+  const refreshTraining = async () => {
+    await Promise.all([page.waitForResponse('**/api/workspace/status'), page.click('#runs-refresh')]);
+  };
+  await page.goto('http://studio.test/#training');
+  await jobReason(/両方に 513 トークン以上/);
+  assert.match(await card.textContent(), /テキストの続き/);
+  assert.doesNotMatch(await card.textContent(), /\b(?:false|undefined)\b/);
+  tokenizer.val_tokens = 513;
+  await refreshTraining();
+  await jobReason(/CPU で実行/);
+  await page.locator('input[name=preset][value=micro]').check();
+  assert.match(await reason.textContent(), /1,025 トークン以上/);
+  await chooseKind('hf-sft');
+  assert.match(await reason.textContent(), /uv run --extra hf/);
+  await page.fill('#f-model', 'runs/custom/latest.pt');
+  assert.equal(await card.locator('.method-badge').textContent(), '対象外');
+
+  await page.click('#tab-guide');
+  await page.click('#guide-steps [data-step="4"]');
+  await guideType(/^モデル未作成$/);
+  assert.deepEqual(await badges(), Array(5).fill('要準備'));
+  assert(await page.isDisabled('[data-method=sft]'));
+  const explanations = page.locator('.guide-methods article');
+  assert.deepEqual(await explanations.locator('h4').allTextContents(), ['SFT', 'LoRA', 'DPO', 'GRPO', 'HF SFT']);
+  assert.deepEqual(await explanations.locator('code').allTextContents(),
+    ['messages', 'messages', 'prompt / chosen / rejected', 'prompt / answer', 'messages']);
+  assert.equal(await explanations.getByText(/学習で目指す変化/).count(), 5);
+
+  adapters.push('adapter-only');
+  await page.click('#guide-refresh');
+  await guideType(/未マージ LoRA/);
+  assert.equal(await source.inputValue(), 'adapter-only/adapter');
+  assert.deepEqual(await badges(), ['要マージ', '要マージ', '要マージ', '要マージ', '対象外']);
+  assert.match(await matrix.textContent(), /元モデルと辞書/);
+  assert(await page.isDisabled('[data-method=lora]'));
+  await page.click('#guide-merge');
+  assert.equal(await page.inputValue('#adapter-run'), 'adapter-only');
+  await page.waitForSelector('#merge-id:focus');
+  await page.click('#merge-form button');
+  await page.locator('#merge-status').getByText(/merged \/ latest を保存/).waitFor();
+  assert.deepEqual(mergeRequest, { adapter_run: 'adapter-only', run_id: 'merged' });
+  await page.click('#tab-guide');
+  await guideType(/事後学習済みフルモデル/);
+  assert.deepEqual(await badges(), ['実行可', '実行可', '実行可', '実行可', '対象外']);
+
+  adapters.push(longRun);
+  models.push(model(longRun, 'latest'), model(longRun, 'best'), model('different', 'latest', true, 1024));
+  await page.click('#guide-refresh');
+  await source.locator(`option[value="${longRun}/best"]`).waitFor({ state: 'attached' });
+  await source.selectOption(longRun + '/best');
+  assert.deepEqual(await badges(), ['実行可', '実行可', 'SFT推奨', 'SFT推奨', '対象外']);
+  assert.match(await page.textContent('#kit-source-sft'), /\/best$/);
+  assert((await page.textContent('#kit-pair')).startsWith(longRun + '/best → '));
+  failed = true;
+  await page.click('#guide-refresh');
+  await guideType(/取得できません/);
+  assert.equal(await source.inputValue(), longRun + '/best');
+  assert(await page.isDisabled('[data-method=sft]'));
+  failed = false;
+  await page.click('#guide-refresh');
+  await guideType(/事前学習済みフルモデル/);
+  assert.equal(await source.inputValue(), longRun + '/best');
+
+  // The first request completes last with an empty list and must not clear the explicit choice.
+  let finish;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  await page.route('**/api/checkpoints', async (route) => {
+    await pending;
+    await route.fulfill({ json: [] });
+  }, { times: 1 });
+  await Promise.all([page.waitForRequest('**/api/checkpoints'), page.click('#guide-refresh')]);
+  await guideType(/確認中/);
+  assert.equal(await source.inputValue(), longRun + '/best');
+  await page.click('#guide-refresh');
+  await guideType(/事前学習済みフルモデル/);
+  const oldReply = page.waitForResponse((reply) => reply.url().endsWith('/api/checkpoints'));
+  finish();
+  await (await oldReply).finished();
+  assert.equal(await source.inputValue(), longRun + '/best');
+  assert.match(await type.textContent(), /事前学習済みフルモデル/);
+
+  const auditLayout = async (controls) => {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await page.locator(controls).evaluateAll((elements) => elements.length > 0 && elements.every((element) => {
+      const box = element.getBoundingClientRect();
+      return box.width >= 44 && box.height >= 44;
+    })));
+    const ratios = await page.locator('.method-badge:visible, .method-reason:visible, #guide-source-type:visible').evaluateAll((elements) => {
+      const rgb = (value) => value.match(/[\d.]+/g).map(Number);
+      const luminance = ([r, g, b]) => [r, g, b].map((channel) => {
+        const s = channel / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      }).reduce((sum, channel, i) => sum + channel * [0.2126, 0.7152, 0.0722][i], 0);
+      return elements.map((element) => {
+        let background = element;
+        while (getComputedStyle(background).backgroundColor === 'rgba(0, 0, 0, 0)') background = background.parentElement;
+        const levels = [getComputedStyle(element).color, getComputedStyle(background).backgroundColor]
+          .map((value) => luminance(rgb(value)));
+        return (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
+      });
+    });
+    assert(ratios.length && ratios.every((ratio) => ratio >= 4.5), `Contrast ratios: ${ratios.join(', ')}`);
+  };
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (let theme = 0; theme < 2; theme++) {
+      await auditLayout('#guide-source, #guide-4 button:visible');
+      await page.click('#theme-toggle');
+    }
+  }
+  await source.selectOption('hf-base');
+  assert.deepEqual(await badges(), ['対象外', '対象外', '対象外', '対象外', '要準備']);
+  assert(await page.isDisabled('[data-method=sft]'));
+  assert.match(await page.textContent('#kit-source-sft'), new RegExp(longRun + '/latest'));
+  const openHF = page.locator('[data-method=hf-sft]');
+  await source.focus();
+  await page.keyboard.press('Tab');
+  assert(await openHF.evaluate((button) => button.matches(':focus-visible')));
+  await openHF.press('Enter');
+  await page.waitForSelector('#f-model:focus');
+  await jobReason(/uv run --extra hf/);
+  hf = true;
+  await refreshTraining();
+  await jobReason(/デモデータが未作成/);
+  demos.sft = true;
+  await refreshTraining();
+  await jobReason(/safetensors.*EOS は未確認/);
+  assert.doesNotMatch(await card.textContent(), /\b(?:false|undefined)\b/);
+  for (const modelPath of ['data/hf-models/local.pt', 'data/hf-models/local.pt/']) {
+    await page.fill('#f-model', modelPath);
+    assert.equal(await card.locator('.method-badge').textContent(), '未確認');
+    assert.match(await reason.textContent(), /HF フォルダーの実在/);
+  }
+  await page.fill('#f-model', 'runs/pretrain/latest.pt');
+  assert.equal(await card.locator('.method-badge').textContent(), '対象外');
+
+  await chooseKind('sft');
+  await page.fill('#f-source', 'adapter-only');
+  assert.equal(await card.locator('.method-badge').textContent(), '要マージ');
+  await page.fill('#f-source', 'missing');
+  assert.match(await reason.textContent(), /一覧にありません/);
+  await page.fill('#f-source', longRun);
+  await page.selectOption('#f-source_which', 'best');
+  assert.match(await reason.textContent(), /辞書の指紋一致は未確認/);
+  await page.check('[name=lora]');
+  assert.equal(await card.locator('h3').textContent(), 'SFT + LoRA');
+  await page.fill('#f-dataset', 'data/sft-kit.jsonl');
+  assert.match(await reason.textContent(), /キット教材が未作成/);
+  kitData.sft.state = 'invalid';
+  await refreshTraining();
+  await jobReason(/修復案内/);
+  kitData.sft.state = 'unreadable';
+  await refreshTraining();
+  await jobReason(/読み取れません/);
+  kitData.sft.state = 'ready';
+  kitData.sft.samples = [];
+  await refreshTraining();
+  await jobReason(/辞書の指紋一致は未確認/);
+  await page.fill('#f-dataset', 'data/' + 'a'.repeat(150) + '.jsonl');
+  assert.match(await reason.textContent(), /JSONL の実在・形式は未確認/);
+  await chooseKind('dpo');
+  assert.equal(await card.locator('h3').textContent(), 'DPO');
+  assert.doesNotMatch(await card.textContent(), /実行できます/);
+  await page.fill('#f-dataset', 'data/dpo-demo.jsonl');
+  assert.match(await card.textContent(), /先に SFT を推奨/);
+  await page.fill('#f-reference', 'different');
+  assert.match(await reason.textContent(), /モデル構成が一致しません/);
+  await page.selectOption('#f-reference_which', 'best');
+  assert.match(await reason.textContent(), /参照先の best がありません。latest/);
+  await chooseKind('grpo');
+  assert.equal(await card.locator('h3').textContent(), 'GRPO');
+  await page.fill('#f-reference', '');
+  await page.selectOption('#f-reference_which', '');
+  await page.fill('#f-dataset', 'data/' + 'a'.repeat(150) + '.jsonl');
+  assert.match(await reason.textContent(), /JSONL の実在・形式は未確認/);
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (let theme = 0; theme < 2; theme++) {
+      await auditLayout('#job-form .segmented span, #job-form select:visible, #job-submit');
+      await page.click('#theme-toggle');
+    }
+  }
+  await page.click('#tab-guide');
+  await guideType(/HF ベースモデル/);
+  await source.selectOption(longRun + '/best');
+  models.splice(models.findIndex((c) => c.run_id === longRun && c.which === 'best'), 1);
+  await page.click('#guide-refresh');
+  await source.locator(`option[value="${longRun}/best"]`).waitFor({ state: 'detached' });
+  assert.equal(await source.inputValue(), 'merged/latest');
+  await page.click('#tab-training');
+  await jobReason(/学習元の best がありません。latest/);
+
+  models.push(model('pretrain', 'latest'));
+  const readyTokenizer = tokenizer;
+  tokenizer = { ready: false, vocab_size: null };
+  await chooseKind('dpo');
+  await page.fill('#f-source', 'pretrain');
+  await page.selectOption('#f-source_which', 'latest');
+  await page.fill('#f-dataset', 'data/dpo-demo.jsonl');
+  await refreshTraining();
+  await jobReason(/トークナイザーが未準備/);
+  assert.equal(await card.locator('.method-badge').textContent(), '要準備');
+  assert.doesNotMatch(await card.textContent(), /実行できます/);
+  tokenizer = readyTokenizer;
+  await refreshTraining();
+  await card.getByText(/先に SFT を推奨/).waitFor();
+  await page.route('**/api/kit/status', (route) => route.fulfill({ status: 503, json: { detail: 'unavailable' } }));
+  await page.fill('#f-dataset', 'data/dpo-kit.jsonl');
+  await refreshTraining();
+  await jobReason(/キット教材の状態を取得できません/);
+  assert.doesNotMatch(await card.textContent(), /実行できます/);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { await check(browser); await checkGuide(browser); await checkExport(browser); await checkKit(browser); } finally { await browser.close(); }
+  try {
+    await check(browser);
+    await checkGuide(browser);
+    await checkExport(browser);
+    await checkKit(browser);
+    await checkMethodReadiness(browser);
+  } finally { await browser.close(); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

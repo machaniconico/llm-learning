@@ -3,6 +3,7 @@ import type { course } from "./course";
 type StudioSlug = (typeof course)[number]["slug"] | "capstone";
 
 const studioTabs = {
+  guide: "0から構築ガイド",
   training: "Training Monitor",
   tokenizer: "Tokenizer Lab",
   inspector: "Model Inspector",
@@ -12,13 +13,23 @@ const studioTabs = {
 export const STUDIO_START_COMMAND = "cd studio && uv run llm studio";
 const studioUrl = "http://127.0.0.1:8765/";
 
+type StudioTab = keyof typeof studioTabs;
+type RelatedTab = { tabId: StudioTab; label: string };
+
+const japaneseGuide = {
+  tabId: "guide",
+  label: "日本語ゼロからコースを開く",
+} as const satisfies RelatedTab;
+
 type Experiment = {
-  tabId: keyof typeof studioTabs;
+  tabId: StudioTab;
   tabLabel?: string;
   title: string;
   description: string;
   command: `cd studio && uv run ${string}`;
   startsStudio?: true;
+  highlights?: readonly string[];
+  relatedTabs?: readonly RelatedTab[];
 };
 
 const experiments = {
@@ -33,8 +44,10 @@ const experiments = {
     tabId: "tokenizer",
     title: "BPE のマージを一手ずつ追う",
     description:
-      "初回は studio/ で uv run llm data prepare tinystories-en を実行します。語彙を学習したら、Tokenizer Lab でサンプル文のトークン境界とマージの順序を確かめます。",
+      "英語で試すときは、初回に studio/ で uv run llm data prepare tinystories-en を実行します。日本語ゼロからコースでは wiki-ja または「日本語お試し」で日本語 BPE を試せます。語彙を学習したら、Tokenizer Lab でトークン境界とマージの順序を確かめます。",
     command: "cd studio && uv run llm tokenizer train --vocab-size 8192",
+    highlights: ["日本語 BPE", "wiki-ja", "日本語お試し"],
+    relatedTabs: [japaneseGuide],
   },
   "m3-attention": {
     tabId: "inspector",
@@ -64,34 +77,55 @@ const experiments = {
     tabId: "chat",
     title: "サンプリング条件と生成結果を比べる",
     description:
-      "M5 の pretrain で生成を試し、Chat & Playground で Temperature・Top-K・Top-P を変えます。比較モードでは、同じプロンプトの Before / After を並べて読めます。",
+      "M5 の pretrain で生成を試し、Chat & Playground で Temperature・Top-K・Top-P を変えます。比較モードでは、元の FP32 を Before に、書き出し済みの INT8 または HF Llama モデルを After に選び、同じプロンプトで生成結果を見比べます。",
     command:
       'cd studio && uv run llm generate "Once upon a time" --run-id pretrain',
+    highlights: ["Before / After", "INT8 / HF Llama", "FP32 比較"],
+    relatedTabs: [{ tabId: "inspector", label: "Model Inspector を開く" }],
   },
   "m7-scaling-estimation": {
     tabId: "inspector",
     tabLabel: "Model Inspector / Pretrain",
     title: "モデルの規模と学習予算を比べる",
     description:
-      "プリセット比較で nano から medium までの推定 VRAM を見比べ、パラメータ数から計算量を見積もります。M5 の pretrain と、studio/ で uv run llm data prepare sft-demo を実行して用意したデータで LoRA を学習します。",
+      "プリセット比較で nano から medium までの推定 VRAM を見比べ、パラメータ数から計算量を見積もります。量子化・エクスポート機能で INT8・HF・GGUF v3 に書き出し、ファイルサイズと CPU 推論ベンチマークの速度を比べます。LoRA を学習する場合は、M5 の pretrain と、studio/ で uv run llm data prepare sft-demo を実行して用意したデータを使います。",
     command:
       "cd studio && uv run llm train sft --source pretrain --run-id sft-lora --lora",
+    highlights: ["INT8 / HF / GGUF v3", "CPU 推論ベンチマーク"],
+    relatedTabs: [{ tabId: "chat", label: "FP32 比較を開く" }],
   },
   "m8-eval-statistics": {
-    tabId: "training",
-    title: "DPO の選好精度と GRPO の報酬を読む",
+    tabId: "inspector",
+    tabLabel: "Model Inspector / 定量評価",
+    title: "定量評価パネルでモデルの性能を測る",
     description:
-      "Training Monitor の SFT 設定で M7 の sft-lora を sft-merged にマージし、studio/ で uv run llm data prepare dpo-demo を実行します。DPO の選好精度と、GRPO で正解と完全一致したときの報酬を確認しましょう。",
-    command:
-      "cd studio && uv run llm train dpo --source sft-merged --run-id dpo",
+      "studio/ で uv run llm kit prepare を実行し、初心者向け事後学習キットで SFT・DPO・GRPO を試します。実験コマンドで pretrain の best チェックポイントの Perplexity を測ります。定量評価パネルでは Perplexity に加え、事後学習の DPO 勝率と GRPO 算数正答率を確認できます。",
+    command: "cd studio && uv run llm eval --run-id pretrain --which best",
+    highlights: ["Perplexity", "DPO 勝率", "GRPO 算数正答率"],
+    relatedTabs: [
+      { tabId: "training", label: "事後学習を開く" },
+      japaneseGuide,
+    ],
   },
   capstone: {
-    tabId: "training",
+    tabId: "guide",
     startsStudio: true,
     title: "Small LLM Studio フルコース",
     description:
-      "Training Monitor で事前学習、LoRA SFT とマージ、DPO、GRPO を順に試し、実測値を課題の報告に使います。HF LoRA SFT を試す場合は、ローカルに HF モデルも用意します。",
+      "0から構築ガイドの日本語ゼロからコースで事前学習を行い、初心者向け事後学習キットで SFT/LoRA → DPO → GRPO と進みます。量子化・エクスポート機能でモデルを INT8・HF・GGUF で書き出し、定量評価と元の FP32 との生成比較で得た実測値を課題の報告に使います。HF LoRA SFT を試す場合は、ローカルに HF モデルも用意します。",
     command: "cd studio && uv run --extra hf llm studio",
+    highlights: [
+      "日本語ゼロからコース",
+      "SFT/LoRA → DPO → GRPO",
+      "INT8 / HF / GGUF",
+      "定量評価",
+      "FP32 比較",
+    ],
+    relatedTabs: [
+      { tabId: "training", label: "事後学習を開く" },
+      { tabId: "inspector", label: "定量評価を開く" },
+      { tabId: "chat", label: "FP32 比較を開く" },
+    ],
   },
 } satisfies Record<StudioSlug, Experiment>;
 
@@ -99,21 +133,44 @@ const fallback = {
   tab: studioTabs.training,
   title: "Small LLM Studio",
   description:
-    "自分の PC でトークン化・学習・生成を試せる実験環境です。各章の末尾には、対応する実験とコマンドがあります。",
+    "自分の PC でトークン化・学習・生成を試せる実験環境です。初めて使うときは、0から構築ガイドの日本語ゼロからコースから始められます。各章の末尾には、対応する実験とコマンドがあります。",
   command: STUDIO_START_COMMAND,
   launchCommand: STUDIO_START_COMMAND,
   url: studioUrl,
-};
+  highlights: undefined,
+  relatedTabs: [japaneseGuide],
+} as const;
+
+function tabUrl(tabId: StudioTab) {
+  return `${studioUrl}#${tabId}`;
+}
 
 export function studioExperimentFor(slug?: string) {
-  if (!slug || !Object.hasOwn(experiments, slug)) return fallback;
+  const experiment: Experiment | undefined =
+    slug && Object.hasOwn(experiments, slug)
+      ? experiments[slug as StudioSlug]
+      : undefined;
 
-  const { tabId, tabLabel, startsStudio, ...experiment }: Experiment =
-    experiments[slug as StudioSlug];
+  const result = experiment
+    ? {
+        title: experiment.title,
+        description: experiment.description,
+        command: experiment.command,
+        tab: experiment.tabLabel ?? studioTabs[experiment.tabId],
+        url: tabUrl(experiment.tabId),
+        launchCommand: experiment.startsStudio
+          ? experiment.command
+          : STUDIO_START_COMMAND,
+        highlights: experiment.highlights,
+        relatedTabs: experiment.relatedTabs,
+      }
+    : fallback;
+  const { relatedTabs, ...details } = result;
   return {
-    ...experiment,
-    tab: tabLabel ?? studioTabs[tabId],
-    url: `${studioUrl}#${tabId}`,
-    launchCommand: startsStudio ? experiment.command : STUDIO_START_COMMAND,
+    ...details,
+    relatedTabs: relatedTabs?.map((tab) => ({
+      ...tab,
+      url: tabUrl(tab.tabId),
+    })),
   };
 }

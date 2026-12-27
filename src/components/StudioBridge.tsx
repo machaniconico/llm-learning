@@ -53,8 +53,16 @@ export default function StudioBridge({
   slug?: string;
   children?: ReactNode;
 }) {
-  const { tab, title, description, command, url, launchCommand } =
-    studioExperimentFor(slug);
+  const {
+    tab,
+    title,
+    description,
+    command,
+    url,
+    launchCommand,
+    highlights,
+    relatedTabs,
+  } = studioExperimentFor(slug);
 
   return (
     <section
@@ -65,6 +73,13 @@ export default function StudioBridge({
       <h2 id="studio-experiment-title">{title}</h2>
       {slug && <span className="studio-tab">{tab}</span>}
       <p className="studio-description">{description}</p>
+      {highlights && highlights.length > 0 && (
+        <ul className="studio-highlights" role="list" aria-label="試せる機能">
+          {highlights.map((highlight) => (
+            <li key={highlight}>{highlight}</li>
+          ))}
+        </ul>
+      )}
       <p className="studio-instructions">
         Studio が未起動なら、端末でリポジトリのルートから起動します。
         {launchCommand !== command && " 実験コマンドは別の端末で実行します。"}
@@ -78,6 +93,12 @@ export default function StudioBridge({
           Small LLM Studio を開く (localhost:8765)
           <span className="sr-only">（新しいタブ）</span>
         </a>
+        {relatedTabs?.map(({ tabId, label, url }) => (
+          <a key={tabId} href={url} target="_blank" rel="noopener noreferrer">
+            {label}
+            <span className="sr-only">（新しいタブ）</span>
+          </a>
+        ))}
         {children}
       </div>
     </section>

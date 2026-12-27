@@ -16,6 +16,24 @@
 .studio-description {
   margin: 12px 0 16px;
 }
+.studio-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.studio-highlights li {
+  max-width: 100%;
+  padding: 2px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 999px;
+  background: var(--color-base);
+  color: var(--color-ink-muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
 .studio-instructions,
 .studio-command-label {
   margin: 0 0 4px;
@@ -47,6 +65,7 @@
 .studio-command button,
 .studio-actions a {
   min-height: 44px;
+  min-width: 44px;
 }
 .studio-command button[aria-disabled="true"] {
   cursor: wait;
@@ -61,6 +80,8 @@
 .studio-actions a {
   display: inline-grid;
   align-content: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 14px;
   font-weight: 500;
 }

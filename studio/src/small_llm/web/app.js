@@ -1364,6 +1364,7 @@ const sourceLabel = (m) => `元 FP32（${m.run_id} / ${m.which} / step ${fmtInt(
 const legacyHint = '旧書き出し。元重みは step・構成で照合。同じ重みか確認するには書き出し直してください。';
 
 function syncModelStatus() {
+  syncEvaluation();
   const busy = posttrainModels.pending || exportStatus === 'loading';
   $('#ckpt-select').setAttribute('aria-busy', String(busy));
   const messages = [];
@@ -2247,6 +2248,139 @@ async function refreshExports() {
   }
 }
 
+/* ================= 定量評価 ================= */
+
+let evaluating = false;
+let evalListKey = null;
+
+function syncEvaluation() {
+  const select = $('#eval-model');
+  const loading = posttrainModels.pending || exportStatus === 'loading';
+  const failed = posttrainModels.customError || exportStatus === 'error';
+  const busy = loading || evaluating;
+  const count = $('#eval-rows').childElementCount;
+  const groups = [
+    ['チェックポイント', state.checkpoints.filter((c) => ['latest', 'best'].includes(c.which)), checkpointLabel],
+    ['Studio INT8', exportsList.filter((c) => c.manifest.format === 'checkpoint'), (c) => exportLabel(c.manifest)],
+  ];
+  const key = JSON.stringify([modelRevision, exportRequest]);
+  if (!busy && !failed && evalListKey !== key) {
+    evalListKey = key;
+    const previous = select.dataset.chosen || select.value;
+    select.replaceChildren(...groups.filter(([, items]) => items.length).map(([label, items, describe]) =>
+      h('optgroup', { label }, items.map((c) => h('option', { value: ckptKey(c) }, describe(c))))));
+    if (previous) {
+      select.dataset.chosen = previous;
+      select.value = previous;
+      if (!select.value && select.options.length) {
+        select.prepend(h('option', { value: '', disabled: true }, 'モデルを選び直してください'));
+        select.value = '';
+      }
+    }
+  }
+  const empty = groups.every(([, items]) => !items.length);
+  $('#eval-form').setAttribute('aria-busy', String(busy));
+  select.disabled = busy || failed || empty;
+  $('#eval-refresh').disabled = busy;
+  $('#eval-batches').disabled = evaluating;
+  $('#eval-submit').disabled = select.disabled || !select.value;
+  $('#eval-clear').disabled = evaluating || !count;
+  $('#eval-status').textContent = evaluating ? '評価を実行中…'
+    : loading ? 'モデル一覧を読み込み中…'
+    : failed ? '一覧を取得できません。「一覧を更新」で再試行してください。'
+    : empty ? '評価できるモデルがありません。学習するか、Studio INT8 を書き出してください。'
+    : !select.value ? '選択したモデルがありません。選び直してください。'
+    : count ? `評価結果は ${count} 件です。条件をそろえて比較してください。`
+    : 'モデルを選んで評価を実行すると、ここに結果が追加されます。';
+}
+
+function evaluationRow({ model, device, val_batches, metrics }) {
+  const { perplexity: p, dpo: d, grpo: g } = metrics;
+  const number = $('#eval-rows').childElementCount + 1;
+  const name = model.export_name ? exportLabel(model) : checkpointLabel(model);
+  const title = `#${number} ${name}`;
+  const action = g.status === 'ok' ? '採点を見る' : '条件を見る';
+  const cell = (label, metric, values) => {
+    const attrs = { role: 'cell', 'data-label': label };
+    if (metric.status === 'skipped') {
+      return h('td', { ...attrs, class: 'eval-skip' }, h('span', {}, 'スキップ', h('small', {}, metric.reason.message)));
+    }
+    const [score, detail] = values();
+    return h('td', attrs, h('span', {}, h('strong', {}, score), h('small', {}, detail)));
+  };
+  function showDetails() {
+    const preview = $('#eval-preview');
+    preview.replaceChildren(h('h3', {}, title));
+    if (g.status === 'ok') {
+      preview.append(h('h3', {}, `算数の採点（先頭 ${g.examples.length} 件）`),
+        ...g.examples.map((item) => h('div', { class: 'eval-example' },
+          h('strong', { class: item.correct ? 'hit' : 'miss' }, item.correct ? '○ 正解' : '× 不正解'),
+          h('dl', {},
+            h('dt', {}, '問題'), h('dd', {}, item.prompt),
+            h('dt', {}, '期待値'), h('dd', {}, item.expected),
+            h('dt', {}, '生成文'), h('dd', {}, h('code', {}, item.generated || '（空）'))))));
+    }
+    preview.append(h('details', {},
+      h('summary', {}, '評価条件・SHA-256 詳細'),
+      h('p', {}, model.export_name && `${checkpointLabel(model)} · `,
+        `${device} · context ${model.context_len} · 検証バッチ上限 ${val_batches}`),
+      h('p', {}, `Perplexity 窓幅 ${p.window} · DPO 参照補正なし、同点も集計 · GRPO greedy 最大 ${g.max_tokens} トークン`),
+      h('code', {}, 'tokenizer SHA-256 ' + model.tokenizer),
+      ...Object.values(metrics).filter((m) => m.file).map((m) => h('code', {}, m.file, m.sha256 && ' · SHA-256 ' + m.sha256))));
+    preview.hidden = false;
+    preview.focus();
+  }
+  return h('tr', { role: 'row' },
+    h('th', { role: 'rowheader', scope: 'row' }, title, h('small', {}, model.export_name && checkpointLabel(model), ' ', device)),
+    cell('Perplexity', p, () => [`${fmtLoss(p.perplexity)}${p.capped ? '（上限）' : ''}`, `loss ${fmtLoss(p.val_loss)} · ${p.batches} 窓 / ${p.tokens} tokens`]),
+    cell('DPO 勝率', d, () => [fmtPercent(d.win_rate), `${d.wins} / ${d.total} · ${fmtLoss(d.mean_margin)}`]),
+    cell('GRPO 算数正答率', g, () => [fmtPercent(g.accuracy), `${g.correct} / ${g.total}`]),
+    h('td', { role: 'cell', 'data-label': '採点プレビュー' }, h('button', { class: 'btn', type: 'button', onclick: showDetails, 'aria-controls': 'eval-preview',
+      'aria-label': action + ' ' + title }, action)));
+}
+
+function bindEvaluation() {
+  const select = $('#eval-model');
+  const error = $('#eval-error');
+  const rows = $('#eval-rows');
+  // Keep the table semantics when the narrow layout uses block and grid display.
+  $('#eval-results table').setAttribute('role', 'table');
+  rows.setAttribute('role', 'rowgroup');
+  $('#eval-refresh').addEventListener('click', refreshModels);
+  select.addEventListener('change', () => {
+    select.dataset.chosen = select.value;
+    error.textContent = '';
+    syncEvaluation();
+  });
+  $('#eval-clear').addEventListener('click', () => {
+    rows.replaceChildren();
+    $('#eval-preview').replaceChildren();
+    $('#eval-preview').hidden = $('#eval-results').hidden = true;
+    error.textContent = '';
+    syncEvaluation();
+  });
+  $('#eval-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if ($('#eval-submit').disabled) return;
+    const c = chatModels().find((item) => ckptKey(item) === select.value);
+    const body = c.manifest ? { export_name: c.manifest.export_name } : { run_id: c.run_id, which: c.which };
+    body.val_batches = $('#eval-batches').valueAsNumber;
+    evaluating = true;
+    error.textContent = '';
+    syncEvaluation();
+    try {
+      rows.append(evaluationRow(await api('/api/eval', { body })));
+      $('#eval-results').hidden = false;
+    } catch (err) {
+      const message = err.status === 409 ? 'GPU は使用中です。' : err.message;
+      error.textContent = message + ' 「評価を実行」で再試行してください。';
+    } finally {
+      evaluating = false;
+      syncEvaluation();
+    }
+  });
+}
+
 function bindExport() {
   bindBenchmark();
   const form = $('#export-form');
@@ -2838,6 +2972,7 @@ function init() {
   bindTraining();
   bindInspector();
   bindExport();
+  bindEvaluation();
   bindVisualizations();
   document.addEventListener('keydown', handleEscape);
 

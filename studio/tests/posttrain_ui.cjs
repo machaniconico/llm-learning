@@ -1870,9 +1870,173 @@ async function checkExportChat(browser) {
   await page.close();
 }
 
+async function checkEvaluation(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const checkpoints = ['pretrain', 'sft', 'dpo', 'grpo'].map((run_id, i) =>
+    ({ run_id, which: i ? 'latest' : 'best', step: 12, config: { context_len: 64 } }));
+  const exported = { ...checkpoints[0], export_name: 'a'.repeat(80), format: 'checkpoint',
+    precision: 'int8', model: { context_len: 64 }, path: 'exports/test', artifact_bytes: 4096 };
+  const html = '<img src=x onerror=alert(1)>';
+  const sent = [];
+  let available = [], exports = [], failure, release;
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.host !== 'studio.test') return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.fulfill({
+      path: path.join(__dirname, '../src/small_llm/web', url.pathname === '/' ? 'index.html' : url.pathname),
+    });
+    if (url.pathname !== '/api/eval') {
+      if (failure === url.pathname) return route.fulfill({ status: 500, json: {} });
+      const replies = { '/api/checkpoints': available, '/api/exports': exports, '/api/runs': [],
+        '/api/hf/adapters': { available: true, adapters: ['hf'] }, '/api/lora/adapters': [] };
+      return route.fulfill({ json: replies[url.pathname] ?? {} });
+    }
+    assert.equal(route.request().method(), 'POST');
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    if (failure === 'busy') {
+      await new Promise((resolve) => { release = resolve; });
+      return route.fulfill({ status: 409, json: { detail: 'GPU busy' } });
+    }
+    if (failure === 'network') return route.abort();
+    const model = body.export_name ? exported : available.find((c) => c.run_id === body.run_id);
+    const ok = { status: 'ok', sha256: 'b'.repeat(64) };
+    return route.fulfill({ json: {
+      model: { ...model, tokenizer: 'c'.repeat(64), context_len: 64 }, device: 'cpu', val_batches: 2,
+      metrics: {
+        perplexity: sent.length === 1 ? { status: 'skipped', window: 64, reason: { message: '検証データなし' } }
+          : { ...ok, file: 'data/val.bin', perplexity: 2, val_loss: 0.69, window: 64, batches: 2, tokens: 128 },
+        dpo: { ...ok, file: 'data/dpo-kit.jsonl', win_rate: 0, wins: 0, total: 2, mean_margin: -1 },
+        grpo: { ...ok, file: 'data/grpo-demo.jsonl', accuracy: 0.5, correct: 1, total: 2, max_tokens: 16,
+          examples: [{ prompt: '1+1', expected: '2', generated: '２', correct: true },
+            { prompt: '2+2', expected: '4', generated: html, correct: false }] },
+      },
+    } });
+  });
+  await page.goto('http://studio.test/#inspector');
+  const select = page.locator('#eval-model');
+  const submit = page.locator('#eval-submit');
+  const clear = page.locator('#eval-clear');
+  const rows = page.locator('#eval-rows tr');
+  const preview = page.locator('#eval-preview');
+  const status = page.locator('#eval-status');
+  const refresh = async () => {
+    await page.click('#eval-refresh');
+    await expect(page.locator('#eval-form')).toHaveAttribute('aria-busy', 'false');
+  };
+  await expect(status).toContainText('学習');
+  await expect(submit).toBeDisabled();
+  available = checkpoints;
+  exports = [exported, ...['gguf', 'hf'].map((format) => ({ ...exported, format, export_name: format, precision: 'f16' }))];
+  failure = '/api/exports';
+  await refresh();
+  await expect(status).toContainText('一覧を更新');
+  failure = null;
+  await refresh();
+  await expect(select.locator('option')).toHaveCount(5);
+  await page.fill('#eval-batches', '2');
+  for (const [i, { run_id, which }] of checkpoints.entries()) {
+    await select.selectOption(run_id + '/' + which);
+    await submit.press('Enter');
+    await expect(rows).toHaveCount(i + 1);
+    assert.deepEqual(sent.at(-1), { run_id, which, val_batches: 2 });
+  }
+  await expect(rows.first()).toContainText('検証データなし');
+  await expect(rows.first()).toContainText('0.00%');
+  await expect(rows.last()).toContainText('loss 0.690');
+  const key = 'export:' + exported.export_name;
+  await select.selectOption(key);
+  await refresh();
+  await expect(select).toHaveValue(key);
+  await submit.click();
+  await expect(rows).toHaveCount(5);
+  assert.deepEqual(sent.at(-1), { export_name: exported.export_name, val_batches: 2 });
+  for (failure of ['busy', 'network']) {
+    await submit.click();
+    if (failure === 'busy') {
+      await expect.poll(() => Boolean(release)).toBe(true);
+      await expect(submit).toBeDisabled();
+      await expect(clear).toBeDisabled();
+      await expect(page.locator('#eval-form')).toHaveAttribute('aria-busy', 'true');
+      release();
+    }
+    await expect(page.locator('#eval-error')).toContainText(failure === 'busy' ? 'GPU' : '接続');
+    await expect(select).toHaveValue(key);
+    await expect(rows).toHaveCount(5);
+  }
+  failure = null;
+  await submit.click();
+  await expect(rows).toHaveCount(6);
+  await expect(page.locator('#eval-error')).toBeEmpty();
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ['light', 'dark']) {
+      if (await page.locator('html').getAttribute('data-theme') !== theme) await page.click('#theme-toggle');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      const region = page.locator('#eval-results');
+      await region.focus();
+      await page.keyboard.press('Tab');
+      await expect(rows.first().locator('button')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(preview).toBeFocused();
+      for (const text of ['#1 pretrain', '○ 正解', '× 不正解', html]) {
+        await expect(preview).toContainText(text);
+      }
+      await expect(preview.getByRole('heading', { name: '算数の採点（先頭 2 件）' })).toBeVisible();
+      const details = preview.locator('details');
+      const summary = details.locator('summary');
+      const hashes = details.locator('code');
+      await expect(summary).toHaveText('評価条件・SHA-256 詳細');
+      await expect(hashes.first()).toBeHidden();
+      const fields = preview.locator('.eval-example dl');
+      await expect(fields.first().locator('dt')).toHaveText(['問題', '期待値', '生成文']);
+      await expect(fields.first().locator('dd')).toHaveText(['1+1', '2', '２']);
+      await expect(fields.last().locator('dd code')).toHaveText(html);
+      const offsets = await fields.locator('dd').evaluateAll((values) =>
+        values.map((value) => value.getBoundingClientRect().x));
+      assert.equal(new Set(offsets).size, 1);
+      await page.keyboard.press('Tab');
+      await expect(summary).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(hashes.first()).toBeVisible();
+      await expect(details.locator('p').first()).toHaveText('cpu · context 64 · 検証バッチ上限 2');
+      await expect(hashes).toHaveText([
+        'tokenizer SHA-256 ' + 'c'.repeat(64),
+        'data/dpo-kit.jsonl · SHA-256 ' + 'b'.repeat(64),
+        'data/grpo-demo.jsonl · SHA-256 ' + 'b'.repeat(64),
+      ]);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await expect(preview.locator('img')).toHaveCount(0);
+      await rows.last().locator('button').press('Enter');
+      await expect(preview).toContainText('#6 ' + exported.export_name);
+      await expect(hashes.first()).toBeHidden();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (width === 375) assert(await region.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      assert(await page.locator('#eval-panel :is(button, input, select, summary)').evaluateAll((els) =>
+        els.every((el) => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
+    }
+  }
+  exports = [];
+  await refresh();
+  await expect(status).toContainText('選び直し');
+  await expect(submit).toBeDisabled();
+  await select.selectOption('sft/latest');
+  await expect(submit).toBeEnabled();
+  await clear.click();
+  await expect(rows).toHaveCount(0);
+  await expect(preview).toBeEmpty();
+  await expect(preview).toBeHidden();
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
+    await checkEvaluation(browser);
     await checkExportChat(browser);
     await check(browser);
     await checkGuide(browser);

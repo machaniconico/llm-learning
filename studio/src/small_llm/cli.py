@@ -1,6 +1,4 @@
 import json
-import math
-import time
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +11,8 @@ from .benchmark import benchmark_export
 from .config import (
     DATA,
     DPOConfig,
+    EvalCheckpoint,
+    EvalExport,
     ExportBenchmarkConfig,
     ExportConfig,
     ExportFormat,
@@ -26,17 +26,18 @@ from .config import (
     TrainConfig,
     Which,
 )
-from .data import Batches, build_data, prepare
+from .data import build_data, prepare
+from .evaluation import evaluate_model
 from .export import export_model
 from .generate import generate, prompt_ids
 from .hf_generate import hf_generate
 from .lora import merge_adapter_run
 from .model import device_name, environment
-from .tokenizer import BOS, inspect_text, load_tokenizer
+from .tokenizer import inspect_text, load_tokenizer
 from .train_dpo import dpo
 from .train_grpo import grpo
 from .train_hf import hf_sft
-from .train_pretrain import checkpoint, load_model, pretrain, validate
+from .train_pretrain import checkpoint, load_model, pretrain
 from .train_sft import sft
 
 app = typer.Typer(no_args_is_help=True)
@@ -236,22 +237,29 @@ def hf_complete(prompt: str, run_id: str = "hf-sft", max_tokens: int = 128) -> N
 
 
 @app.command("eval")
-def evaluate(run_id: str = "pretrain") -> None:
-    device = device_name()
-    tok = load_tokenizer()
-    model = load_model(checkpoint(run_id), tok, device)
-    loss = validate(model, Batches("val", model.config.context_len, tok), 1, device)
-    start = time.perf_counter()
-    count = sum(
-        t["id"] is not None for t in generate(model, tok, [BOS], GenerateConfig())
-    )
-    print_json(
-        data={
-            "loss": loss,
-            "ppl": math.exp(loss),
-            "tokens_per_second": count / (time.perf_counter() - start),
-        }
-    )
+def evaluate(
+    run_id: str | None = None,
+    which: str | None = None,
+    export_name: str | None = None,
+    val_batches: int = 4,
+) -> None:
+    try:
+        if export_name is not None:
+            if run_id is not None or which is not None:
+                raise ValueError(
+                    "--export-name cannot be combined with --run-id or --which"
+                )
+            cfg = EvalExport(export_name=export_name, val_batches=val_batches)
+        else:
+            cfg = EvalCheckpoint(
+                run_id="pretrain" if run_id is None else run_id,
+                which="latest" if which is None else which,
+                val_batches=val_batches,
+            )
+        typer.echo(json.dumps(evaluate_model(cfg), ensure_ascii=False, allow_nan=False))
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
 
 
 @app.command("generate")

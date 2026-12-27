@@ -22,6 +22,7 @@ from .config import (
     RUNS,
     DataPrepareConfig,
     DPOConfig,
+    EvalConfig,
     ExportBenchmarkConfig,
     ExportConfig,
     ExportGenerateConfig,
@@ -39,6 +40,7 @@ from .config import (
     Which,
 )
 from .data import build_data, json_lines, prepare, read_split
+from .evaluation import evaluate_model
 from .export import (
     Manifest,
     _safe,
@@ -190,6 +192,20 @@ def exports() -> list[dict]:
         raise HTTPException(422, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(500, "cannot read exports") from exc
+
+
+@app.post("/api/eval")
+def evaluate(body: EvalConfig) -> dict:
+    with gpu_slot():
+        try:
+            return evaluate_model(body)
+        except (FileNotFoundError, ValueError):
+            raise
+        except Exception as exc:
+            logger.exception("Evaluation failed")
+            raise HTTPException(
+                500, "評価に失敗しました。サーバーログを確認してください。"
+            ) from exc
 
 
 @app.post("/api/export/benchmark")

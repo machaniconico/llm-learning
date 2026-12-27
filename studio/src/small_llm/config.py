@@ -109,6 +109,22 @@ class LoRAConfig(Settings):
 Which = Literal["latest", "best"]
 
 
+class EvalSettings(Settings):
+    val_batches: int = Field(default=4, ge=1, le=32, strict=True)
+
+
+class EvalCheckpoint(EvalSettings):
+    run_id: RunID
+    which: Which = "latest"
+
+
+class EvalExport(EvalSettings):
+    export_name: RunID
+
+
+EvalConfig = EvalCheckpoint | EvalExport
+
+
 class SFTConfig(TrainingSettings):
     lora: LoRAConfig | None = None
     source_which: Which = "latest"

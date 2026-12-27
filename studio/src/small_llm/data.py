@@ -226,6 +226,7 @@ def checked_text(row: dict, key: str) -> str:
         raise ValueError(
             f"invalid {key}: expected nonempty text without reserved markers"
         )
+    value.encode("utf-8")
     return value
 
 

@@ -590,6 +590,39 @@
         <div id="benchmark-status" role="status"></div>
         <div id="benchmark-result" class="stack"></div>
       </section>
+      <section class="panel stack" id="eval-panel" aria-labelledby="eval-title">
+        <div class="export-heading">
+          <h2 id="eval-title">定量評価・自動採点</h2>
+          <button class="btn" id="eval-refresh" type="button">一覧を更新</button>
+        </div>
+        <form id="eval-form" aria-busy="true" aria-labelledby="eval-title">
+          <label class="field"><span>評価モデル</span>
+            <select id="eval-model" required disabled aria-describedby="eval-status"></select>
+          </label>
+          <label class="field"><span>検証バッチ上限（1〜32）</span>
+            <input id="eval-batches" type="number" min="1" max="32" value="4" required>
+          </label>
+          <button class="btn btn-primary" id="eval-submit" disabled>評価を実行</button>
+          <button class="btn" type="button" id="eval-clear" disabled>結果をクリア</button>
+        </form>
+        <p class="hint">Perplexity は低いほど、勝率と正答率は高いほど良好です。DPO と GRPO はキット（未作成ならデモ）の全件が対象で、学習に使った例を含む場合があります。</p>
+        <div id="eval-status" role="status">モデル一覧を読み込み中…</div>
+        <div id="eval-error" role="alert"></div>
+        <div id="eval-results" tabindex="0" role="region" aria-labelledby="eval-caption" hidden>
+          <table>
+            <caption id="eval-caption">評価結果の比較（このページを開いている間のみ保存）</caption>
+            <thead><tr>
+              <th scope="col">モデル / step</th>
+              <th scope="col">Perplexity / loss</th>
+              <th scope="col">DPO 勝率 / 平均マージン</th>
+              <th scope="col">GRPO 正答率 / 正解数</th>
+              <th scope="col">詳細</th>
+            </tr></thead>
+            <tbody id="eval-rows"></tbody>
+          </table>
+        </div>
+        <div id="eval-preview" class="stack" tabindex="-1" hidden></div>
+      </section>
       <div class="insp-layout">
         <div class="panel arch-panel">
           <h2 id="arch-title">アーキテクチャ</h2>

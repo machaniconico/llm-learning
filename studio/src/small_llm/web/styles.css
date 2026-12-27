@@ -1265,3 +1265,100 @@ th:first-child, td:first-child { text-align: left; }
 @media (max-width: 767px) {
   .comparison { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 定量評価 */
+#eval-panel { margin-bottom: 16px; }
+#eval-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px auto auto;
+  align-items: end;
+  gap: 12px;
+}
+#eval-panel :is(button, select, input) { min-width: 44px; min-height: 44px; }
+#eval-panel :is(select, input, code, td, tbody th) { font-family: var(--mono); }
+#eval-error, .eval-example .miss { color: var(--danger-text); }
+#eval-error:empty { display: none; }
+#eval-results { position: relative; min-width: 0; overflow-x: auto; }
+#eval-results table { font-family: var(--sans); font-size: 0.875rem; }
+#eval-results caption { text-align: left; padding-bottom: 8px; }
+#eval-results tbody th {
+  position: static;
+  max-width: 22rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+#eval-results tbody tr:is(:hover, :focus-within) > * { background: var(--sunken); }
+#eval-results small { display: block; color: var(--muted); font-size: 0.8rem; }
+#eval-results .eval-skip {
+  font-family: var(--sans);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 11rem;
+  max-width: 16rem;
+}
+#eval-preview { padding: 16px; border-radius: var(--radius-sm); background: var(--sunken); }
+#eval-preview summary { min-width: 44px; min-height: 44px; padding-block: 12px; color: var(--fg); }
+#eval-preview details > code { display: block; color: var(--muted); font-size: 0.8rem; }
+.eval-example { padding-top: 12px; border-top: 1px solid var(--line); }
+.eval-example dl {
+  display: grid;
+  grid-template-columns: 4.5em minmax(0, 1fr);
+  gap: 4px 8px;
+  margin-top: 6px;
+}
+.eval-example dt { color: var(--muted); }
+.eval-example dd { white-space: pre-wrap; }
+.eval-example code {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: 0.875rem;
+}
+.eval-example .hit { color: var(--accent); }
+@media (max-width: 800px) {
+  #eval-form { grid-template-columns: minmax(0, 1fr); }
+  #eval-form :is(select, input) { font-size: 1rem; }
+}
+@media (max-width: 680px) {
+  #eval-results { overflow: visible; }
+  #eval-results :is(table, caption, tbody, tbody th) { display: block; }
+  #eval-results caption { white-space: normal; overflow-wrap: anywhere; }
+  #eval-results thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #eval-results tbody tr {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+  }
+  #eval-results tbody tr + tr { margin-block-start: 12px; }
+  #eval-results tbody th {
+    max-width: none;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: var(--sunken);
+  }
+  #eval-results td {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #eval-results td::before {
+    content: attr(data-label);
+    content: attr(data-label) / "";
+    font-family: var(--sans);
+    color: var(--muted);
+    text-align: left;
+  }
+  #eval-results .eval-skip { min-width: 0; max-width: none; }
+  #eval-results td:last-child {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 10px;
+    border-bottom: 0;
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  }
+  #eval-results td > .btn { width: 100%; }
+}

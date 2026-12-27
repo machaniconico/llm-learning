@@ -47,7 +47,12 @@ def sample(
 
 
 def generate_ids(
-    model: Transformer, prompt: list[int], cfg: GenerateConfig, *, greedy: bool = False
+    model: Transformer,
+    prompt: list[int],
+    cfg: GenerateConfig,
+    *,
+    greedy: bool = False,
+    check_finite: bool = False,
 ) -> Generator[tuple[int, list[dict]], None, None]:
     """Yield raw samples including the terminating EOS for policy scoring."""
     device = model.embed.weight.device
@@ -65,6 +70,8 @@ def generate_ids(
         ):
             ids = torch.tensor([history if not cache else history[-1:]], device=device)
             logits = model(ids, cache)[0, -1]
+            if check_finite and not torch.isfinite(logits).all():
+                raise FloatingPointError("non-finite logits")
             token, top = (
                 (int(logits.argmax()), []) if greedy else sample(logits, history, cfg)
             )

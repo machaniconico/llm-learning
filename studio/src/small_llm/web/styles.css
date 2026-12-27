@@ -996,6 +996,27 @@ th:first-child, td:first-child { text-align: left; }
 #attention :is(button, select, textarea), #bpe :is(button, input) { min-height: 44px; }
 
 /* 0から構築 */
+.guide-courses {
+  max-width: 1060px;
+  margin: 8px auto 16px;
+  overflow-wrap: anywhere;
+}
+#guide-course-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+#guide-course-buttons .btn { min-width: 44px; max-width: 100%; }
+#guide-course-buttons .btn[aria-pressed="true"]:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+#guide-course-status { font-weight: 600; }
+#guide-course-lock { color: var(--muted); }
+:is(#guide-course-status, #guide-course-lock):empty { margin-top: -12px; }
+#guide-course-estimate {
+  gap: 4px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--line);
+}
+#guide-course-estimate strong { font-weight: 600; }
 .guide-layout {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
@@ -1018,6 +1039,7 @@ th:first-child, td:first-child { text-align: left; }
 #guide-steps small, #guide-summary { color: var(--muted); font-size: 0.84rem; }
 #guide-steps [aria-current] { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; }
 .guide-detail { padding: clamp(16px, 3vw, 36px); align-self: start; }
+#guide-5 { overflow-wrap: anywhere; }
 .guide-detail h3 { font-size: clamp(1.15rem, 2vw, 1.45rem); }
 .guide-detail p { line-height: 1.85; }
 .guide-detail form, #guide-summary { border-block-end: 1px solid var(--line); padding-bottom: 16px; }
@@ -1036,11 +1058,13 @@ th:first-child, td:first-child { text-align: left; }
 }
 @media (max-width: 767px) {
   #tab-guide { grid-column: 1 / -1; }
-  .guide-methods, #guide-data .field-row { grid-template-columns: minmax(0, 1fr); }
+  #guide-course-buttons { flex-direction: column; }
+  .guide-methods, .guide-detail .field-row { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Model Inspector: 量子化・エクスポート */
 #export-panel { margin-bottom: 16px; overflow-wrap: anywhere; }
+#export-refresh[aria-disabled="true"] { cursor: not-allowed; color: var(--muted); background: var(--sunken); }
 #export-panel :is(button, select, input) { min-height: 44px; min-width: 44px; }
 #export-panel :is(input, #export-ckpt, #export-precision, code, strong.export-size) {
   font-family: var(--mono);

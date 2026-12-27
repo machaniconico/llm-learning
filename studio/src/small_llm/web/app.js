@@ -248,7 +248,9 @@ async function loadEnv() {
   try {
     state.env = await api('/api/env');
   } catch {
+    state.env = null;
     list.replaceChildren(h('li', null, h('button', { type: 'button', class: 'btn btn-small', onclick: loadEnv }, icon('refresh'), 'GPU 情報を再取得')));
+    renderGuideEstimate();
     renderJobMethod();
     return;
   }
@@ -261,6 +263,7 @@ async function loadEnv() {
     envBadge('SDPA', Boolean(env.sdpa), env.error),
   );
   renderPresetCards();
+  renderGuideEstimate();
   renderJobMethod();
   renderInspector();
 }
@@ -275,7 +278,7 @@ function applyTheme(theme) {
 
 const currentTab = () => TABS.find((name) => !$(`#panel-${name}`).hidden) ?? 'training';
 
-function selectTab(name, focus = false) {
+function selectTab(name, focus = false, { keepCheckpoints = false } = {}) {
   for (const id of TABS) {
     const tab = $(`#tab-${id}`);
     const active = id === name;
@@ -284,9 +287,13 @@ function selectTab(name, focus = false) {
     $(`#panel-${id}`).hidden = !active;
     if (active && focus) tab.focus();
   }
-  if (name !== 'tokenizer') pauseBpe();
+  if (name === 'tokenizer') initializeTokenizer();
+  else pauseBpe();
   if (name === 'guide' || name === 'training') refreshGuide();
-  if (name === 'inspector' || name === 'chat') refreshModels();
+  if (name === 'inspector' || name === 'chat') {
+    if (keepCheckpoints) refreshExports();
+    else refreshModels();
+  }
   history.replaceState(null, '', `#${name}`);
 }
 
@@ -866,17 +873,28 @@ function showNoRuns() {
   }));
 }
 
+let runsRevision = 0;
+let runsStatus = 'loading';
+
 async function refreshRuns() {
+  const revision = ++runsRevision;
+  runsStatus = 'loading';
+  syncGuideCourseControls();
   let runs;
   try {
     runs = await api('/api/runs');
   } catch (error) {
+    if (revision !== runsRevision) return state.runs;
+    runsStatus = 'error';
+    syncGuideCourseControls();
     if (!state.runId) {
       $('#run-empty').hidden = false;
       $('#run-empty').replaceChildren(errorNotice(error));
     }
     return state.runs;
   }
+  if (revision !== runsRevision) return state.runs;
+  runsStatus = 'ready';
   const changed = runs.join('\n') !== state.runs.join('\n');
   state.runs = runs;
   const select = $('#run-select');
@@ -890,6 +908,7 @@ async function refreshRuns() {
     const saved = store.get('slm-run');
     selectRun(runs.includes(saved) ? saved : runs.at(-1));
   } else select.value = state.runId;
+  syncGuideCourseControls();
   return runs;
 }
 
@@ -1249,7 +1268,7 @@ const ckptKey = (c) => c.kind === 'export' ? `export:${c.manifest.export_name}` 
 const selectedCheckpoint = () => chatModels().find((c) => ckptKey(c) === $('#ckpt-select').value);
 let checkpointsKey = null;
 let modelRevision = 0;
-const posttrainModels = { adapters: [], customError: false, adapterError: false, hf: null, pending: true };
+const posttrainModels = { adapters: [], hfAdapters: [], customError: false, adapterError: false, hfError: false, hf: null, pending: true };
 
 function renderAdapters(runs, failed) {
   const select = $('#adapter-run');
@@ -1270,6 +1289,7 @@ function renderAdapters(runs, failed) {
 async function refreshCheckpoints() {
   const revision = ++modelRevision;
   posttrainModels.pending = true;
+  syncGuideCourseControls();
   syncModelStatus();
   renderGuideMatrix();
   renderJobMethod();
@@ -1279,7 +1299,9 @@ async function refreshCheckpoints() {
   if (revision !== modelRevision) return;
   Object.assign(posttrainModels, {
     pending: false, customError: custom.status === 'rejected', adapterError: lora.status === 'rejected',
+    hfError: hf.status === 'rejected',
     adapters: lora.value ?? posttrainModels.adapters, hf: hf.value?.available ?? null,
+    hfAdapters: hf.value?.adapters ?? posttrainModels.hfAdapters,
   });
   renderAdapters(posttrainModels.adapters, posttrainModels.adapterError);
   const list = custom.value ?? state.checkpoints.filter((c) => c.which !== 'HF');
@@ -1823,6 +1845,7 @@ const TOKEN_SAMPLES = [
 ];
 const TOKEN_LIMIT = 2000;
 let tokenTimer = 0;
+let tokenizerNeedsInspect = false;
 let tokenRequest = null;
 
 function renderTokenStats(data) {
@@ -1911,6 +1934,8 @@ function renderTokens(data) {
 }
 
 async function inspect() {
+  clearTimeout(tokenTimer);
+  tokenizerNeedsInspect = false;
   resetBpe();
   tokenRequest?.abort();
   const raw = $('#tok-text').value;
@@ -1935,6 +1960,7 @@ async function inspect() {
     result.hidden = false;
   } catch (error) {
     if (error.name === 'AbortError' || controller.signal.aborted) return;
+    tokenizerNeedsInspect = true;
     renderTokenStats(null);
     result.hidden = true;
     message.replaceChildren(errorNotice(error, {
@@ -1944,9 +1970,23 @@ async function inspect() {
   }
 }
 
+function initializeTokenizer() {
+  const area = $('#tok-text');
+  if (!area.dataset.initialized) {
+    area.dataset.initialized = '1';
+    if (!area.value && !area.dataset.dirty) {
+      area.value = guide.course?.dataset === 'wiki-ja' ? '日本の首都は東京です。' : 'Once upon a time';
+    }
+    inspect();
+  } else if (tokenizerNeedsInspect) {
+    inspect();
+  }
+}
+
 function bindTokenizer() {
   const area = $('#tok-text');
   area.addEventListener('input', () => {
+    area.dataset.dirty = '1';
     tokenRequest?.abort();
     resetBpe();
     clearTimeout(tokenTimer);
@@ -1956,6 +1996,7 @@ function bindTokenizer() {
     type: 'button',
     class: 'btn btn-small',
     onclick: () => {
+      area.dataset.dirty = '1';
       area.value = text;
       inspect();
     },
@@ -1989,7 +2030,6 @@ function bindTokenizer() {
     target.tabIndex = 0;
     target.focus();
   });
-  inspect();
 }
 
 /* ================= 量子化・エクスポート ================= */
@@ -2226,13 +2266,14 @@ function bindExport() {
     else suggestExport();
   });
   reload.addEventListener('click', async () => {
-    reload.disabled = true;
+    if (reload.getAttribute('aria-disabled') === 'true') return;
+    reload.setAttribute('aria-disabled', 'true');
     try { await refreshModels(); }
-    finally { reload.disabled = false; }
+    finally { reload.removeAttribute('aria-disabled'); }
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (fields.disabled) return;
+    if (fields.disabled || reload.getAttribute('aria-disabled') === 'true') return;
     clear();
     status.textContent = '';
     $('#export-result').replaceChildren();
@@ -2240,7 +2281,8 @@ function bindExport() {
     const [run_id, which] = $('#export-ckpt').value.split('/');
     const body = { run_id, which, format: $('#export-format').value, precision: $('#export-precision').value, export_name: name.value };
     const origin = document.activeElement;
-    fields.disabled = reload.disabled = true;
+    fields.disabled = true;
+    reload.setAttribute('aria-disabled', 'true');
     form.setAttribute('aria-busy', 'true');
     status.textContent = 'CPU で書き出し中…';
     try {
@@ -2261,7 +2303,7 @@ function bindExport() {
     } finally {
       form.setAttribute('aria-busy', 'false');
       fields.disabled = !$('#export-ckpt').value || Boolean($('#export-source .notice-error'));
-      reload.disabled = false;
+      reload.removeAttribute('aria-disabled');
       if (form.contains(origin) && document.activeElement === document.body && currentTab() === 'inspector') {
         origin.focus({ preventScroll: true });
       }
@@ -2785,10 +2827,10 @@ function init() {
   bindGlossary();
   bindGuide();
   bindChat();
+  bindTokenizer();
   const initial = location.hash.slice(1);
   selectTab(TABS.includes(initial) ? initial : 'training');
   bindTraining();
-  bindTokenizer();
   bindInspector();
   bindExport();
   bindVisualizations();
@@ -2800,7 +2842,7 @@ function init() {
   } catch { /* 壊れた保存値は無視する */ }
 
   loadEnv();
-  refreshRuns();
+  if (currentTab() !== 'guide') refreshRuns();
   if (currentTab() === 'tokenizer') refreshCheckpoints();
   if (state.job) {
     renderJob();
@@ -3044,8 +3086,14 @@ function announceReadiness(target, message) {
   if (target.textContent !== message) target.textContent = message;
 }
 
-const guide = { step: 1, workspace: null, workspaceStatus: 'loading', busy: false, sequence: 0 };
-const guideSteps = ['コーパス準備', 'トークナイザー学習', '事前学習', '事後学習', '対話・比較・観察'];
+const guideCourseKey = 'slm-guide-course';
+const guideCourses = new Map([
+  ['ja-nano', { name: '日本語お試し', dataset: 'wiki-ja', docs: 2000, vocab: 8192, preset: 'nano', max: 300, batch: 4 }],
+  ['ja-small', { name: '日本語しっかり', dataset: 'wiki-ja', docs: 8000, vocab: 12000, preset: 'small', max: 600, batch: 4 }],
+  ['en-nano', { name: '英語 TinyStories お試し', dataset: 'tinystories-en', docs: 5000, vocab: 4096, preset: 'nano', max: 300, batch: 4 }],
+]);
+const guide = { step: 1, workspace: null, workspaceStatus: 'loading', busy: false, job: null, polling: false, sequence: 0, course: null };
+const guideSteps = ['コーパス準備', '辞書（トークナイザー学習）', '事前学習', '初心者キット事後学習', '量子化書き出し＆FP32 比較'];
 
 const kit = { report: null, pending: false, failed: false, revision: 0 };
 const courses = [
@@ -3417,8 +3465,77 @@ function showGuideStep(step) {
   syncGuideControls();
 }
 
+function guideBusyReason() {
+  if (guide.busy) return 'ガイドの処理が終わるまでコースを適用できません。';
+  if (kit.pending) return '初心者キットの準備が終わるまでコースを適用できません。';
+  if (state.job?.status === 'running') return '学習が終わるまでコースを適用できません。';
+  return '';
+}
+
+function guideRunListReason() {
+  if (runsStatus === 'loading' || posttrainModels.pending) return 'Run・モデル一覧を確認中です。';
+  if (runsStatus === 'error' || posttrainModels.customError || posttrainModels.adapterError || posttrainModels.hfError) {
+    return 'Run・モデル一覧を取得できません。「準備状況を更新」で再試行してください。';
+  }
+  return '';
+}
+
+function syncGuideCourseControls(reason = guideBusyReason()) {
+  const blocked = reason || guideRunListReason();
+  for (const button of $$('#guide-course-buttons button')) button.disabled = Boolean(blocked);
+  announceReadiness($('#guide-course-lock'), blocked);
+}
+
+function renderGuideEstimate() {
+  const el = $('#guide-course-estimate');
+  const course = guide.course;
+  el.hidden = !course;
+  if (!course) return;
+  const device = String(state.env?.device ?? '').trim().toLowerCase().replace(/:\d+$/, '');
+  const environment = {
+    cuda: ['CUDA', '数分〜数十分', Number.isFinite(state.env?.vram) && state.env.vram > 0
+      ? `VRAM ${fmtBytes(state.env.vram)}` : 'VRAM 未取得'],
+    mps: ['MPS', '数十分以上', '共有メモリ（搭載容量は未取得）'],
+    cpu: ['CPU', '数十分〜数時間以上', 'RAM（搭載容量は未取得）'],
+  };
+  const [label, time, capacity] = Object.hasOwn(environment, device) ? environment[device]
+    : ['実行環境未確認', '未取得', '搭載容量は未取得'];
+  const { trainBytes } = breakdown({ ...presetConfig(course.preset), vocab_size: course.vocab });
+  el.replaceChildren(
+    h('strong', null, '事前学習の目安（コース既定値）'),
+    h('p', null, `${course.dataset} ${fmtInt(course.docs)} 件 / 語彙 ${fmtInt(course.vocab)} / ${course.preset} / ${fmtInt(course.max)} step / batch ${course.batch}`),
+    h('p', null, `${label} / 所要時間 ${time} / ${capacity}`,
+      time !== '未取得' && course.preset === 'small' ? '。small / 600 step は長い側が目安です。' : ''),
+    h('p', null, `学習用メモリの概算 ${fmtBytes(trainBytes)}（重み・勾配・Adam）。活性化や実行時領域が別途必要です。`),
+    h('p', { class: 'hint' }, '機種によって変わる未計測の目安です。ダウンロード、前処理、初回コンパイルの時間は含みません。'),
+  );
+}
+
+function applyGuideCourse(id, course) {
+  if (guideBusyReason() || guideRunListReason()) return;
+  const run = nextRunId(id);
+  for (const name of ['dataset', 'docs', 'vocab', 'preset', 'max', 'batch']) {
+    $(`#guide-${name}`).value = course[name];
+  }
+  $('#guide-run').value = run;
+  $('#guide-run').dataset.dirty = '1';
+  $('#guide-dataset').dispatchEvent(new Event('change'));
+  guide.course = course;
+  guide.chosen = true;
+  $('#guide-message').replaceChildren();
+  store.set(guideCourseKey, id);
+  for (const button of $$('#guide-course-buttons button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.guideCourse === id));
+  }
+  announceReadiness($('#guide-course-status'), `${course.name}を適用しました。Run ID は ${run} です。`);
+  renderGuideEstimate();
+  showGuideStep(1);
+}
+
 function syncGuideControls() {
-  const busy = guide.busy || kit.pending || state.job?.status === 'running';
+  const reason = guideBusyReason();
+  const busy = Boolean(reason);
+  syncGuideCourseControls(reason);
   syncKit(busy);
   renderGuideMatrix();
   const data = guide.workspace;
@@ -3445,25 +3562,30 @@ function syncGuideControls() {
 }
 
 function nextRunId(baseId) {
-  const adapters = Array.from($('#adapter-run').options, (o) => o.value);
-  const used = new Set([...state.runs, ...state.checkpoints.map((c) => c.run_id), ...adapters]);
+  const used = new Set([...state.runs, ...state.checkpoints.map((c) => c.run_id),
+    ...posttrainModels.adapters, ...posttrainModels.hfAdapters]);
   let id = baseId;
-  for (let n = 2; used.has(id); n++) id = `${baseId}-${n}`;
+  for (let n = 2; used.has(id); n++) {
+    const suffix = `-${n}`;
+    id = baseId.slice(0, 80 - suffix.length) + suffix;
+  }
   return id;
 }
 
 async function refreshGuide() {
   loadKit();
+  if (currentTab() === 'guide') refreshRuns();
   const sequence = ++guide.sequence;
   const summary = $('#guide-summary');
   try {
-    const [data] = await Promise.all([api('/api/workspace/status'), refreshCheckpoints()]);
+    const [data] = await Promise.all([api('/api/workspace/status'), refreshModels()]);
     if (sequence !== guide.sequence) return;
     const { corpus, tokenizer, checkpoints_count, lora_count, hf_count } = data;
     const models = state.checkpoints.filter((c) => c.which !== 'HF');
     const done = [corpus.ready, tokenizer.ready, checkpoints_count > 0,
       models.some((c) => c.posttrained) || lora_count > 0 || hf_count > 0,
-      state.checkpoints.some((c) => ckptKey(c) === store.get('slm-observed'))];
+      exportStatus === 'ready' && exportsList.length > 0 &&
+        state.checkpoints.some((c) => ckptKey(c) === store.get('slm-observed'))];
     const next = done.indexOf(false);
     $$('#guide-steps small').forEach((label, i) => {
       label.textContent = done[i] ? '完了' : i === next ? '次のステップ' : '未着手';
@@ -3511,46 +3633,120 @@ function configurePosttraining(method, source = '', settings = {}) {
   form.scrollIntoView({ block: 'start' });
 }
 
-async function guideJob(kind, body, method) {
-  if (guide.busy) return;
+async function guideJob(kind, read, method) {
+  if (guideBusyReason()) return;
   const source = $('#guide-source').value;
   const message = $('#guide-message');
-  const label = { data: body.name, tokenizer: 'トークナイザー学習', pretrain: '事前学習' }[kind];
+  const body = kind === 'pretrain' ? null : read();
+  const label = { data: body?.name, tokenizer: 'トークナイザー学習', pretrain: '事前学習' }[kind];
   guide.busy = true;
   syncGuideControls();
-  message.textContent = `${label} を実行中`;
   try {
     if (kind === 'pretrain') {
-      await startTraining(kind, body);
+      message.textContent = '事前学習の Run ID を確認中です。';
+      await Promise.all([refreshRuns(), refreshCheckpoints()]);
+      if (guideRunListReason()) {
+        message.textContent = guideRunListReason();
+        return;
+      }
+      if (state.job?.status === 'running' || kit.pending) {
+        message.textContent = '実行中の処理が終わってから事前学習を開始してください。';
+        return;
+      }
+      if (!$('#guide-pretrain').reportValidity()) {
+        message.textContent = '事前学習の入力を確認してください。';
+        return;
+      }
+      const training = read();
+      const available = nextRunId(training.run_id);
+      if (available !== training.run_id) {
+        message.replaceChildren(h('p', null, h('code', null, training.run_id), ' は使用済みです。Run ID に ',
+          h('code', null, available), ' など別の名前を入力してください。'));
+        return;
+      }
+      message.textContent = `${label} を実行中`;
+      await startTraining(kind, training);
       message.textContent = '';
       if (state.job?.status !== 'running') await refreshGuide();
       return;
     }
-    let job = await api(`/api/jobs/${kind}`, { body });
-    while (job.status === 'running') {
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      job = await api(`/api/jobs/${encodeURIComponent(job.job_id)}`);
-    }
-    if (job.status !== 'completed') throw new Error(job.error || '処理を完了できませんでした');
-    message.textContent = `${label} が完了しました。`;
-    await refreshGuide();
-    if (method && currentTab() === 'guide' && guide.step === 4) configurePosttraining(method, source);
+    message.textContent = `${label} を実行中`;
+    const job = await api(`/api/jobs/${kind}`, { body });
+    guide.job = { id: job.job_id, result: job, kind, label, method, source };
   } catch (error) {
     message.replaceChildren(errorNotice(error));
   } finally {
-    guide.busy = false;
-    syncGuideControls();
+    if (!guide.job) {
+      guide.busy = false;
+      syncGuideControls();
+    }
+  }
+  if (guide.job) await pollGuideJob();
+}
+
+async function pollGuideJob() {
+  if (!guide.job || guide.polling) return;
+  const { id, kind, label, method, source } = guide.job;
+  const message = $('#guide-message');
+  guide.polling = true;
+  message.textContent = `${label} を実行中`;
+  const terminal = ['completed', 'failed', 'stopped'];
+  let result = guide.job.result;
+  let failures = 0;
+  try {
+    while (!terminal.includes(result.status)) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      try {
+        const update = await api(`/api/jobs/${encodeURIComponent(id)}`);
+        if (update?.status !== 'running' && !terminal.includes(update?.status)) {
+          throw new Error('ジョブの状態が応答にありません');
+        }
+        result = update;
+        failures = 0;
+      } catch (error) {
+        if (++failures < 3) continue;
+        message.replaceChildren(notice({
+          title: 'ジョブの状態を確認できません',
+          text: `${error.message}。「準備状況を更新」で同じジョブの状態を再確認してください。`,
+        }));
+        return;
+      }
+    }
+    if (result.status !== 'completed') {
+      message.replaceChildren(errorNotice(new Error(result.error || '処理を完了できませんでした')));
+      return;
+    }
+    if (kind === 'tokenizer') {
+      tokenizerNeedsInspect = true;
+      if (currentTab() === 'tokenizer') inspect();
+    }
+    message.textContent = `${label} が完了しました。`;
+    await refreshGuide();
+    if (method && currentTab() === 'guide' && guide.step === 4) configurePosttraining(method, source);
+  } finally {
+    guide.polling = false;
+    if (terminal.includes(result.status)) {
+      guide.job = null;
+      guide.busy = false;
+      syncGuideControls();
+    }
   }
 }
 
 function openGuideTool(tool, question) {
+  if (tool === 'export') {
+    selectTab('inspector', false, { keepCheckpoints: true });
+    const source = $('#export-ckpt');
+    const ready = !posttrainModels.pending && !posttrainModels.customError && source.value && !source.matches(':disabled');
+    $(ready ? '#export-form' : '#export-panel').scrollIntoView({ block: 'start', behavior: 'instant' });
+    (ready ? source : $('#export-refresh')).focus({ preventScroll: true });
+    return;
+  }
   selectTab(tool === 'compare' ? 'chat' : tool, true);
   if (tool === 'inspector') {
     $('#attention').scrollIntoView();
     if (!$('#attn-ckpt').disabled) $('#attn-ckpt').focus();
   } else if (tool === 'tokenizer') {
-    $('#tok-text').value ||= 'Once upon a time';
-    inspect();
     $('#tok-text').focus();
   } else if (currentTab() === 'chat' && !state.gen) {
     const { before, after } = kitModels();
@@ -3570,6 +3766,14 @@ function openGuideTool(tool, question) {
 
 function bindGuide() {
   bindKit();
+  const savedCourse = store.get(guideCourseKey);
+  guide.course = guideCourses.get(savedCourse) ?? null;
+  $('#guide-course-buttons').replaceChildren(...Array.from(guideCourses, ([id, course]) =>
+    h('button', { type: 'button', class: 'btn', 'data-guide-course': id, 'aria-pressed': String(id === savedCourse),
+      'aria-describedby': 'guide-course-help guide-course-lock', onclick: () => applyGuideCourse(id, course) },
+    `${course.name}を適用`)));
+  if (guide.course) $('#guide-course-status').textContent = `前回のコース　${guide.course.name}。入力に反映するには再適用してください。`;
+  renderGuideEstimate();
   $('#guide-merge').addEventListener('click', () => openMerge($('#guide-source').value.split('/')[0], 'merged'));
   guideSteps.forEach((name, i) => {
     $('#guide-steps').append(h('button', { class: 'btn', 'data-step': i + 1, 'aria-controls': `guide-${i + 1}` },
@@ -3581,7 +3785,7 @@ function bindGuide() {
     $(`#guide-${guide.step} h3`).focus();
   });
   for (const button of $$('#panel-guide [data-open]')) button.addEventListener('click', () => openGuideTool(button.dataset.open));
-  $('#guide-refresh').addEventListener('click', refreshGuide);
+  $('#guide-refresh').addEventListener('click', () => guide.job ? pollGuideJob() : refreshGuide());
   const dataset = $('#guide-dataset');
   const describe = () => {
     const demo = dataset.value.endsWith('-demo');
@@ -3615,7 +3819,7 @@ function bindGuide() {
   for (const [kind, read] of Object.entries(forms)) {
     $(`#guide-${kind}`).addEventListener('submit', (event) => {
       event.preventDefault();
-      guideJob(kind, read());
+      guideJob(kind, read);
     });
   }
   for (const method of guideMethods) {
@@ -3623,7 +3827,7 @@ function bindGuide() {
     const hf = method === 'hf-sft';
     $('.guide-methods').append(h('article', { class: 'panel stack' }, h('h4', null, info.name), ...methodDetails(info),
       h('button', { class: 'btn', 'data-method': method, onclick: hf ? () => configurePosttraining(method)
-        : () => guideJob('data', { name: `${dataKind(method)}-demo` }, method) },
+        : () => guideJob('data', () => ({ name: `${dataKind(method)}-demo` }), method) },
       hf ? 'HF SFT のフォームを開く' : '4 件のデモを準備してフォームへ設定')));
   }
   showGuideStep(1);

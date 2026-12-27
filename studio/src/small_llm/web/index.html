@@ -76,9 +76,17 @@
     <noscript><p class="notice notice-error">この画面の操作には JavaScript が必要です。</p></noscript>
 
     <section role="tabpanel" id="panel-guide" aria-labelledby="tab-guide" hidden>
+      <section class="panel stack guide-courses" aria-labelledby="guide-courses-title">
+        <h2 id="guide-courses-title">小型 LLM をゼロから作る</h2>
+        <p id="guide-course-help">工程 1〜3 の入力を置き換えます。コース切替後は工程 1 から順に進めてください。「データを準備する」を実行すると、既存のコーパスが置き換わります。</p>
+        <div id="guide-course-buttons" role="group" aria-label="構築コース"></div>
+        <p id="guide-course-status" role="status" aria-atomic="true"></p>
+        <p id="guide-course-lock" role="status"></p>
+        <div id="guide-course-estimate" class="stack" hidden></div>
+      </section>
       <div class="guide-layout">
         <div class="stack">
-          <h2>小型 LLM を作る</h2>
+          <h2>構築の流れ</h2>
           <nav id="guide-steps" aria-label="構築の進捗"></nav>
           <button class="btn btn-quiet" id="guide-refresh">準備状況を更新</button>
         </div>
@@ -87,7 +95,6 @@
           <section class="stack" id="guide-1">
             <h3 tabindex="-1">学習テキストを集める</h3>
             <p>LLM は大量の文章から「次に来る言葉」の統計パターンを学びます。学習に使う文章の集まりをコーパスと呼びます。</p>
-            <p>初めてなら英語の短い物語を集めた TinyStories で、5 分コースを試しましょう。まずは 5,000 件が目安です。所要時間は回線と GPU によって変わります。</p>
             <form id="guide-data" class="stack">
               <div class="field-row">
                 <label class="field"><span>データセット</span>
@@ -173,10 +180,12 @@
               <p id="kit-pair"></p>
               <div class="kit-actions" id="kit-questions"></div>
             </section>
-            <button class="btn" data-step="5">対話・比較を試す</button>
+            <button class="btn" data-step="5">次へ進む（量子化書き出しと FP32 比較）</button>
           </section>
           <section class="stack" id="guide-5" hidden>
-            <h3 tabindex="-1">モデルを動かして中身を観察する</h3>
+            <h3 tabindex="-1">量子化書き出しと FP32 比較</h3>
+            <p>学習済みモデルを書き出し、Model Inspector の「CPU 推論ベンチマーク・FP32 比較」で元のモデルと比べましょう。Studio 内の CPU FP32 比較は INT8 / HF が対象です。GGUF の実行には llama.cpp が必要です。</p>
+            <button type="button" class="btn btn-primary" data-open="export">Model Inspector で量子化書き出し（INT8 / HF / GGUF）</button>
             <p>事前学習後は「続き書き」、SFT 後は「SFT チャット」で試しましょう。比較モードでは Pretrain と DPO 後に同じ質問を送り、回答の違いを並べて読めます。</p>
             <button class="btn" data-open="chat">Chat &amp; Playground を開く（通常）</button>
             <button class="btn" data-open="compare">Chat &amp; Playground を開く（比較モード）</button>

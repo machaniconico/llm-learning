@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { chromium } = require('@playwright/test');
+const { chromium, expect } = require('@playwright/test');
 
 async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
@@ -473,6 +473,462 @@ async function checkGuide(browser) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await steps.first().click();
   await fits();
+  assert.deepEqual(errors, []);
+  await page.close();
+  await checkGuidePresets(browser);
+}
+
+async function checkGuideRegressions(browser) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const workspace = {
+    corpus: { ready: true, docs: 1, bytes: 100 }, tokenizer: { ready: false },
+    demos: { sft: false, dpo: false, grpo: false }, checkpoints_count: 1, lora_count: 1, hf_count: 1,
+  };
+  const exports = [];
+  const inspected = [];
+  let tokenizerStarts = 0;
+  let statusChecks = 0;
+  let labReadyForCompletion = false;
+  const replies = {
+    '/api/workspace/status': workspace, '/api/runs': ['base'], '/api/lora/adapters': [],
+    '/api/checkpoints': [{ run_id: 'base', which: 'latest', step: 12, config: { context_len: 512 } }],
+    '/api/hf/adapters': { available: false, adapters: ['ja-nano'] }, '/api/exports': exports,
+    '/api/tokenizer/merges': { steps: [] }, '/api/runs/base/metrics': [],
+  };
+  await page.route('**/*', (route) => {
+    const request = route.request();
+    const { host, pathname } = new URL(request.url());
+    if (host !== 'studio.test') return route.abort();
+    if (!pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname) });
+    }
+    if (pathname === '/api/jobs/tokenizer') {
+      tokenizerStarts++;
+      return route.fulfill({ json: { status: 'running', job_id: 'guide-tokenizer' } });
+    }
+    if (pathname === '/api/jobs/guide-tokenizer') {
+      statusChecks++;
+      if (statusChecks <= 3 || statusChecks === 5) {
+        return route.fulfill({ status: 503, json: { detail: 'Job status unavailable' } });
+      }
+      if (statusChecks === 4 || (tokenizerStarts === 2 && !labReadyForCompletion)) {
+        return route.fulfill({ json: { status: 'running' } });
+      }
+      workspace.tokenizer = { ready: true, vocab_size: 8192, train_tokens: 5000, val_tokens: 1000 };
+      return route.fulfill({ json: { status: 'completed' } });
+    }
+    if (pathname === '/api/tokenizer/inspect') {
+      inspected.push(request.postDataJSON().text);
+      return workspace.tokenizer.ready
+        ? route.fulfill({ json: { tokens: ['ab'], ids: [262], bytes: [97, 98], characters: 2, compression: 2 } })
+        : route.fulfill({ status: 404, json: { detail: 'tokenizer.json' } });
+    }
+    if (pathname.endsWith('/generate/stream')) return route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'event: token\ndata: {"id":3,"text":"東京","top":[]}\n\nevent: done\ndata: {}\n\n',
+    });
+    if (pathname.endsWith('/stream')) return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    return route.fulfill({ json: replies[pathname] ?? {} });
+  });
+
+  await page.goto('http://studio.test/#guide');
+  const jaCourse = page.locator('[data-guide-course="ja-nano"]');
+  const enCourse = page.locator('[data-guide-course="en-nano"]');
+  const dictionary = page.locator('#guide-steps [data-step="2"]');
+  const observation = page.locator('#guide-steps [data-step="5"]');
+  const openLab = page.locator('#guide-5 [data-open=tokenizer]');
+  const text = page.locator('#tok-text');
+  const labMessage = page.locator('#tok-message');
+  const guideMessage = page.locator('#guide-message');
+  await jaCourse.click();
+  await expect(page.locator('#guide-run')).toHaveValue('ja-nano-2');
+  await expect(page.locator('#ckpt-select option[value="ja-nano/HF"]')).toHaveCount(0);
+
+  await observation.click();
+  await openLab.click();
+  await expect(labMessage.getByRole('button', { name: '再試行' })).toBeVisible();
+  const [edited] = await Promise.all([
+    page.waitForResponse('**/api/tokenizer/inspect'), text.fill('ab'),
+  ]);
+  assert.equal(edited.status(), 404);
+  await page.click('#tab-guide');
+  await dictionary.click();
+  const trainDictionary = page.locator('#guide-tokenizer button.btn-primary');
+  const [unavailable] = await Promise.all([
+    page.waitForResponse('**/api/jobs/guide-tokenizer'), trainDictionary.click(),
+  ]);
+  assert.equal(unavailable.status(), 503);
+  await expect(enCourse).toBeDisabled();
+  await expect(guideMessage).toContainText('ジョブの状態を確認できません');
+  assert.equal(statusChecks, 3);
+  await expect(enCourse).toBeDisabled();
+  await expect(trainDictionary).toBeDisabled();
+  await page.click('#guide-refresh');
+  await expect(enCourse).toBeDisabled();
+  await expect(dictionary.locator('small')).toHaveText('完了');
+  await expect(enCourse).toBeEnabled();
+  assert.equal(statusChecks, 6);
+  assert.equal(tokenizerStarts, 1);
+
+  await observation.click();
+  await openLab.click();
+  await expect(page.locator('#tok-result')).toBeVisible();
+  await expect(labMessage).toBeEmpty();
+  await expect(text).toHaveValue('ab');
+  assert.deepEqual(inspected, ['日本の首都は東京です。', 'ab', 'ab']);
+  await text.fill('');
+  await expect(labMessage).toContainText('テキストが空です');
+  await page.click('#tab-guide');
+  await page.click('#tab-tokenizer');
+  await expect(text).toHaveValue('');
+  await expect(labMessage).toContainText('テキストが空です');
+
+  // Keep the lab open with a failed inspection until the second job completes.
+  await page.click('#tab-guide');
+  await dictionary.click();
+  workspace.tokenizer.ready = false;
+  await Promise.all([page.waitForResponse('**/api/jobs/tokenizer'), trainDictionary.click()]);
+  await page.click('#tab-tokenizer');
+  await text.fill('ab');
+  await expect(labMessage.getByRole('button', { name: '再試行' })).toBeVisible();
+  const beforeCompletion = inspected.length;
+  labReadyForCompletion = true;
+  await expect(page.locator('#tok-result')).toBeVisible();
+  await expect(labMessage).toBeEmpty();
+  await expect(text).toHaveValue('ab');
+  assert.deepEqual(inspected.slice(beforeCompletion), ['ab']);
+
+  await page.click('#tab-chat');
+  await page.fill('#prompt', 'こんにちは');
+  await page.click('#gen-send');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('slm-observed'))).toBe('base/latest');
+  const stepStatus = observation.locator('small');
+  await page.click('#tab-guide');
+  await page.reload();
+  await expect(stepStatus).toHaveText('次のステップ');
+  exports.push({ export_name: 'base-int8', run_id: 'base', which: 'latest', step: 12,
+    path: 'exports/base-int8', format: 'checkpoint', precision: 'int8', artifact_bytes: 1024 });
+  await page.click('#guide-refresh');
+  await expect(stepStatus).toHaveText('完了');
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function checkGuidePresets(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const workspace = {
+    corpus: { ready: false, docs: 0, bytes: 0 },
+    tokenizer: { ready: false, vocab_size: null, train_tokens: 0, val_tokens: 0 },
+    demos: { sft: false, dpo: false, grpo: false },
+    checkpoints_count: 0, lora_count: 0, hf_count: 0,
+  };
+  const model = { run_id: 'ja-nano-3', which: 'latest', step: 300, config: { context_len: 512 } };
+  const replies = {
+    '/api/env': { device: ' CUDA:0 ', vram: 8 * 1024 ** 3 },
+    '/api/workspace/status': workspace,
+    '/api/runs': ['ja-nano'], '/api/checkpoints': [],
+    '/api/lora/adapters': ['ja-nano-2'], '/api/hf/adapters': { available: false, adapters: [] },
+    '/api/kit/status': { ready: false, datasets: {} }, '/api/exports': [],
+  };
+  const posts = [];
+  const held = new Map();
+  const failures = new Set();
+  let trainingError = '';
+  const hold = (url) => {
+    let release;
+    held.set(url, new Promise((resolve) => { release = resolve; }));
+    return () => {
+      held.delete(url);
+      release();
+    };
+  };
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const { host, pathname } = new URL(request.url());
+    if (host !== 'studio.test') return route.fulfill({ contentType: 'text/css', body: '' });
+    if (!pathname.startsWith('/api/')) {
+      return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname) });
+    }
+    if (request.method() === 'POST') posts.push([pathname, request.postDataJSON()]);
+    await held.get(pathname);
+    if (failures.has(pathname)) return route.fulfill({ status: 400, json: { detail: 'run exists' } });
+    if (pathname === '/api/jobs/data') {
+      workspace.corpus = { ready: true, docs: request.postDataJSON().max_docs, bytes: 3000 };
+      return route.fulfill({ json: { status: 'completed' } });
+    }
+    if (pathname === '/api/jobs/tokenizer') {
+      workspace.tokenizer = { ready: true, vocab_size: request.postDataJSON().vocab_size, train_tokens: 5000, val_tokens: 1500 };
+      return route.fulfill({ json: { status: 'completed' } });
+    }
+    if (pathname === '/api/jobs/pretrain') {
+      return route.fulfill({ json: { status: 'running', job_id: 'guide-train', run_id: request.postDataJSON().run_id } });
+    }
+    if (pathname === '/api/jobs/guide-train') {
+      return route.fulfill({ json: { status: trainingError ? 'failed' : 'completed', error: trainingError } });
+    }
+    if (pathname.endsWith('/stream')) return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    if (pathname.endsWith('/metrics')) return route.fulfill({ json: [] });
+    if (pathname === '/api/tokenizer/inspect' || pathname === '/api/tokenizer/merges') {
+      return route.fulfill({ status: 404, json: { detail: 'tokenizer.json' } });
+    }
+    return route.fulfill({ json: replies[pathname] ?? {} });
+  });
+
+  const course = (id) => page.locator(`[data-guide-course="${id}"]`);
+  const steps = page.locator('#guide-steps button');
+  const status = page.locator('#guide-course-status[role=status]');
+  const lock = page.locator('#guide-course-lock');
+  const estimate = page.locator('#guide-course-estimate');
+  const message = page.locator('#guide-message');
+  const refresh = page.locator('#guide-refresh');
+  const run = page.locator('#guide-run');
+  const area = page.locator('#tok-text');
+  const fields = () => page.locator('#guide-dataset, #guide-docs, #guide-vocab, #guide-preset, #guide-max, #guide-batch')
+    .evaluateAll((inputs) => [...inputs.map((input) => input.value), document.querySelector('#guide-run').value]);
+  const currentCourse = () => page.evaluate(() => localStorage.getItem('slm-guide-course'));
+  const assertBlocked = async (reason, id) => {
+    const before = await fields();
+    await expect(lock).toContainText(reason);
+    await expect(course(id)).toBeDisabled();
+    await course(id).evaluate((button) => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.deepEqual(await fields(), before);
+    assert.equal(await currentCourse(), 'ja-nano');
+  };
+  const initialEnv = hold('/api/env');
+  const initialRuns = hold('/api/runs');
+  await page.goto('http://studio.test/#guide');
+  await expect(course('ja-nano')).toBeDisabled();
+  await expect(lock).toContainText('一覧を確認中');
+  assert.equal(await currentCourse(), null);
+  initialRuns();
+  await expect(course('ja-nano')).toBeEnabled();
+  await expect(steps).toHaveText([
+    /01.*コーパス準備/, /02.*辞書/, /03.*事前学習/, /04.*初心者キット事後学習/, /05.*量子化書き出し＆FP32 比較/,
+  ]);
+  const presets = [
+    ['ja-nano', '日本語お試し', ['wiki-ja', '2000', '8192', 'nano', '300', '4', 'ja-nano-3']],
+    ['ja-small', '日本語しっかり', ['wiki-ja', '8000', '12000', 'small', '600', '4', 'ja-small']],
+    ['en-nano', '英語 TinyStories お試し', ['tinystories-en', '5000', '4096', 'nano', '300', '4', 'en-nano']],
+  ];
+  for (const [id, label, values] of presets) {
+    await steps.nth(4).click();
+    await course(id).click();
+    assert.deepEqual(await fields(), values);
+    await expect(steps.first()).toHaveAttribute('aria-current', 'step');
+    await expect(status).toContainText(`${label}を適用しました。Run ID は ${values.at(-1)}`);
+    await expect(course(id)).toHaveAttribute('aria-pressed', 'true');
+    await expect(estimate).toContainText('実行環境未確認 / 所要時間 未取得 / 搭載容量は未取得');
+    assert.equal(await currentCourse(), id);
+  }
+  assert.deepEqual(posts, []);
+  initialEnv();
+  await expect(estimate).toContainText(/CUDA.*数分〜数十分.*VRAM 8.00 GiB/);
+  await page.click('#tab-tokenizer');
+  await expect(area).toHaveValue('Once upon a time');
+  await area.fill('A manual draft');
+  await page.click('#tab-guide');
+  await course('ja-nano').click();
+  await page.click('#tab-tokenizer');
+  await expect(area).toHaveValue('A manual draft');
+  await area.press('Escape');
+  await page.click('#tab-guide');
+  await steps.nth(4).click();
+  await page.click('#guide-5 [data-open=tokenizer]');
+  await expect(area).toHaveValue('');
+  await page.click('#tab-guide');
+
+  failures.add('/api/env');
+  await page.reload();
+  await expect(status).toContainText('前回のコース　日本語お試し');
+  await expect(estimate).toContainText('実行環境未確認');
+  await expect(course('ja-nano')).toBeEnabled();
+  assert.deepEqual(await fields(), ['tinystories-en', '5000', '8192', 'nano', '300', '4', 'pretrain']);
+  await course('ja-nano').click();
+  await page.fill('#guide-docs', '2500');
+  await steps.nth(2).click();
+  await run.fill('manual-ja');
+  await page.fill('#guide-max', '321');
+  const manual = await fields();
+  replies['/api/env'] = { device: ' MPS ' };
+  failures.delete('/api/env');
+  await page.getByRole('button', { name: 'GPU 情報を再取得' }).click();
+  await expect(estimate).toContainText(/MPS.*数十分以上.*共有メモリ/);
+  await expect(estimate).toContainText('2,000 件 / 語彙 8,192 / nano / 300 step / batch 4');
+  await page.click('#tab-training');
+  await page.click('#tab-guide');
+  await refresh.click();
+  await expect(course('ja-nano')).toBeEnabled();
+  assert.deepEqual(await fields(), manual);
+  await steps.nth(4).click();
+  await page.click('#guide-5 [data-open=tokenizer]');
+  await expect(area).toHaveValue('日本の首都は東京です。');
+  await page.click('#tab-guide');
+
+  replies['/api/env'] = { device: 'cpu' };
+  await page.reload();
+  await expect(estimate).toContainText(/CPU.*数十分〜数時間以上.*RAM/);
+  await course('ja-small').click();
+  await expect(estimate).toContainText('small / 600 step は長い側');
+  await expect(estimate).toContainText(/学習用メモリの概算 [\d.]+ (MiB|GiB).*活性化/);
+  await course('ja-nano').click();
+
+  const endData = hold('/api/jobs/data');
+  await page.click('#guide-data button');
+  await assertBlocked('ガイドの処理', 'ja-small');
+  endData();
+  await expect(course('ja-nano')).toBeEnabled();
+  assert.deepEqual(posts.at(-1), ['/api/jobs/data', { name: 'wiki-ja', max_docs: 2000 }]);
+  await steps.nth(1).click();
+  await page.click('#guide-tokenizer button.btn-primary');
+  await expect(course('ja-nano')).toBeEnabled();
+  assert.deepEqual(posts.at(-1), ['/api/jobs/tokenizer', { vocab_size: 8192 }]);
+
+  await steps.nth(3).click();
+  const endKit = hold('/api/kit/prepare');
+  await page.click('#kit-prepare');
+  await assertBlocked('初心者キットの準備', 'ja-small');
+  endKit();
+  await expect(course('ja-nano')).toBeEnabled();
+
+  for (const url of ['/api/runs', '/api/checkpoints', '/api/lora/adapters', '/api/hf/adapters']) {
+    failures.add(url);
+    await refresh.click();
+    await assertBlocked('一覧を取得できません', 'ja-small');
+    failures.delete(url);
+    await refresh.click();
+    await expect(course('ja-nano')).toBeEnabled();
+  }
+
+  await steps.nth(2).click();
+  const submit = page.locator('#guide-pretrain button');
+  const pretrainPosts = () => posts.filter(([url]) => url === '/api/jobs/pretrain');
+  const beforeCheck = await fields();
+  replies['/api/checkpoints'] = [model];
+  await submit.click();
+  await expect(message).toContainText(/ja-nano-3 は使用済み.*ja-nano-3-2/);
+  assert.deepEqual(await fields(), beforeCheck);
+  assert.deepEqual(pretrainPosts(), []);
+  replies['/api/checkpoints'] = [];
+  failures.add('/api/runs');
+  await submit.click();
+  await expect(message).toContainText('一覧を取得できません');
+  assert.deepEqual(await fields(), beforeCheck);
+  assert.deepEqual(pretrainPosts(), []);
+  failures.delete('/api/runs');
+  trainingError = 'run exists, use --resume or another run_id';
+  await submit.click();
+  await expect(page.locator('#guide-progress')).toContainText(/失敗.*run exists/);
+  await expect(submit).toBeEnabled();
+  await expect(course('ja-nano')).toBeEnabled();
+  assert.equal(pretrainPosts().length, 1);
+  assert.deepEqual(await fields(), beforeCheck);
+  trainingError = '';
+  const endTraining = hold('/api/jobs/guide-train');
+  await submit.click();
+  await assertBlocked('学習が終わるまで', 'ja-small');
+  assert.deepEqual(pretrainPosts(), Array(2).fill(['/api/jobs/pretrain', {
+    run_id: 'ja-nano-3', preset: 'nano', max_steps: 300, batch_size: 4, compile: false,
+  }]));
+  endTraining();
+  await expect(course('ja-nano')).toBeEnabled();
+
+  // 遷移時にスクロールを一度だけ行い、遅延した一覧の取得でフォーカスが移動しないことを確認。
+  await page.evaluate(() => {
+    const scroll = Element.prototype.scrollIntoView;
+    window.exportScroll = [];
+    Element.prototype.scrollIntoView = function (options) {
+      if (this.id === 'export-form' || this.id === 'export-panel') window.exportScroll.push([this.id, options.behavior]);
+      return scroll.call(this, options);
+    };
+  });
+  const jump = page.locator('#guide-5 [data-open=export]');
+  const exportJump = async (target, focused) => {
+    await expect(page.locator('#guide-5')).toContainText(/CPU FP32 比較は INT8 \/ HF.*GGUF.*llama\.cpp/);
+    await jump.click();
+    await expect(page.locator('#tab-inspector')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator(focused)).toBeFocused();
+    assert.deepEqual(await page.evaluate(() => window.exportScroll.splice(0)), [[target, 'instant']]);
+  };
+  await steps.nth(4).click();
+  await expect(page.locator('#export-source')).toContainText('チェックポイントがありません');
+  await exportJump('export-panel', '#export-refresh');
+  replies['/api/checkpoints'] = [model];
+  await page.click('#tab-guide');
+  await expect(course('ja-nano')).toBeEnabled();
+  await exportJump('export-form', '#export-ckpt');
+  failures.add('/api/checkpoints');
+  await page.click('#tab-guide');
+  await expect(lock).toContainText('一覧を取得できません');
+  await exportJump('export-panel', '#export-refresh');
+  failures.delete('/api/checkpoints');
+  const endCheckpoints = hold('/api/checkpoints');
+  await page.click('#tab-guide');
+  await expect(lock).toContainText('一覧を確認中');
+  await exportJump('export-panel', '#export-refresh');
+  replies['/api/checkpoints'] = [{ ...model, run_id: 'ready-after-load' }];
+  endCheckpoints();
+  await expect(page.locator('#export-ckpt')).toHaveValue('ready-after-load/latest');
+  await expect(page.locator('#export-refresh')).toBeFocused();
+  await page.click('#tab-guide');
+  await expect(course('ja-nano')).toBeEnabled();
+
+  const layout = async (theme, width) => {
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const buttons = page.locator('#guide-course-buttons button');
+    const boxes = await Promise.all((await buttons.all()).map((button) => button.boundingBox()));
+    assert(boxes.every((box) => box.width >= 44 && box.height >= 44 && box.x + box.width <= width));
+    assert.equal(await buttons.last().evaluate((button) => getComputedStyle(button).whiteSpace), 'normal');
+    if (width === 375) assert(boxes.every((box, i) => !i || box.y >= boxes[i - 1].y + boxes[i - 1].height));
+    await expect(jump).toBeVisible();
+    const box = await jump.boundingBox();
+    assert(box.width >= 44 && box.height >= 44 && box.x + box.width <= width);
+    await page.locator('#tab-guide').focus();
+    await page.keyboard.press('Tab');
+    await expect(buttons.first()).toBeFocused();
+    assert(await buttons.first().evaluate((button) => button.matches(':focus-visible') && getComputedStyle(button).outlineStyle !== 'none'));
+    await page.keyboard.press('Enter');
+    await expect(status).toContainText('日本語お試しを適用しました');
+    await page.keyboard.press('Tab');
+    await expect(buttons.nth(1)).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(status).toContainText('日本語しっかりを適用しました');
+    await steps.nth(4).click();
+  };
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 812 });
+    await layout('dark', width);
+    await page.click('#theme-toggle');
+    await layout('light', width);
+    await page.click('#theme-toggle');
+  }
+
+  replies['/api/env'] = { device: '__proto__' };
+  await page.reload();
+  await expect(status).toContainText('前回のコース　日本語しっかり');
+  await expect(estimate).toContainText('実行環境未確認');
+  await page.goto('http://studio.test/#tokenizer');
+  await expect(area).toHaveValue('日本の首都は東京です。');
+  await page.evaluate(() => localStorage.setItem('slm-guide-course', 'constructor'));
+  await page.click('#tab-guide');
+  await page.reload();
+  await expect(status).toBeEmpty();
+  await expect(estimate).toBeHidden();
+  await expect(page.locator('#guide-course-buttons [aria-pressed=true]')).toHaveCount(0);
+  await page.addInitScript(() => {
+    for (const method of ['getItem', 'setItem', 'removeItem']) {
+      Storage.prototype[method] = () => { throw new DOMException('Storage disabled', 'SecurityError'); };
+    }
+  });
+  await page.reload();
+  await course('ja-small').click();
+  assert.deepEqual(await fields(), presets[1][2]);
+  await expect(status).toContainText('日本語しっかりを適用しました');
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -1392,6 +1848,7 @@ async function checkExportChat(browser) {
     await checkExportChat(browser);
     await check(browser);
     await checkGuide(browser);
+    await checkGuideRegressions(browser);
     await checkExport(browser);
     await checkKit(browser);
     await checkMethodReadiness(browser);

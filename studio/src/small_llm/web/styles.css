@@ -1204,3 +1204,23 @@ th:first-child, td:first-child { text-align: left; }
   #benchmark-form fieldset, .benchmark-pair { grid-template-columns: minmax(0, 1fr); }
   #benchmark-form textarea { font-size: 1rem; }
 }
+
+.model-heading, .export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.model-heading { justify-content: space-between; margin-bottom: -10px; }
+.model-heading label { font-weight: 700; }
+.export-actions { grid-column: 1 / -1; }
+.export-actions .hint:empty, #model-status:empty { display: none; }
+#export-info { display: grid; gap: 8px; border-left: 2px solid var(--accent); padding-left: 10px; }
+#export-info strong { color: var(--fg); }
+.chat-settings, .chat-settings .field, .conversation, .comparison section, .export-actions,
+.export-row code, .turn { min-width: 0; overflow-wrap: anywhere; }
+.turn-user { white-space: pre-wrap; }
+.chat-layout :is(.btn, select, .check, .segmented span, input[type=range]), .export-actions .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+#chat-mode { gap: 8px; }
+.chat-layout :focus-visible, .export-actions :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 767px) {
+  .comparison { grid-template-columns: minmax(0, 1fr); }
+}

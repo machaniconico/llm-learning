@@ -128,6 +128,20 @@ class GenerateConfig(Settings):
     repetition_penalty: float = Field(default=1, ge=1e-4)
 
 
+class ExportGenerateConfig(GenerateConfig):
+    export_name: RunID
+    side: Literal["exported", "fp32"] = "exported"
+    prompt: str
+    chat: bool = Field(default=False, strict=True)
+    max_tokens: int = Field(default=128, ge=0, le=1024, strict=True)
+
+    @model_validator(mode="after")
+    def check_prompt(self) -> Self:
+        if self.chat and not self.prompt.strip():
+            raise ValueError("chat requires a nonempty prompt")
+        return self
+
+
 class PreferenceConfig(TrainingSettings):
     source: RunID = "sft"
     source_which: Which = "latest"

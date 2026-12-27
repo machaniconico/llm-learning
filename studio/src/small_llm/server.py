@@ -24,6 +24,7 @@ from .config import (
     DPOConfig,
     ExportBenchmarkConfig,
     ExportConfig,
+    ExportGenerateConfig,
     GenerateConfig,
     GRPOConfig,
     HFGenerateConfig,
@@ -38,7 +39,16 @@ from .config import (
     Which,
 )
 from .data import build_data, json_lines, prepare, read_split
-from .export import export_model, list_exports
+from .export import (
+    Manifest,
+    _safe,
+    export_model,
+    export_tokenizer,
+    list_exports,
+    load_export_model,
+    read_export,
+    validate_export_weights,
+)
 from .generate import generate, prompt_ids
 from .hf_generate import load_hf_adapter, stream_hf
 from .lora import merge_adapter_run
@@ -53,7 +63,14 @@ from .tokenizer import (
 from .train_dpo import dpo
 from .train_grpo import grpo
 from .train_hf import chat_ids, hf_modules, hf_sft
-from .train_pretrain import checkpoint, load_model, pretrain, read_state, reference_path
+from .train_pretrain import (
+    checkpoint,
+    file_id,
+    load_model,
+    pretrain,
+    read_state,
+    reference_path,
+)
 from .train_sft import sft
 
 logger = logging.getLogger(__name__)
@@ -550,8 +567,12 @@ class GenerationStream(StreamingResponse):
         super().__init__(self.events(), media_type="text/event-stream")
 
     async def events(self) -> AsyncIterator[str]:
-        while (part := await run_in_threadpool(next, self.parts, None)) is not None:
-            yield event("token", part)
+        try:
+            while (part := await run_in_threadpool(next, self.parts, None)) is not None:
+                yield event("token", part)
+        except Exception:
+            logger.exception("Generation failed")
+            raise
         yield event("done", {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -562,6 +583,68 @@ class GenerationStream(StreamingResponse):
                 self.parts.close()
             finally:
                 gpu.release()
+
+
+def source_model(m: Manifest, tok, device: str):
+    def identity(path: Path):
+        stat = path.stat()
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+
+    try:
+        source = paths.confined(_safe(checkpoint(m.run_id, m.which)), RUNS)
+        try:
+            before = identity(source)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Source checkpoint not found") from exc
+        if not source.is_file():
+            raise ValueError("invalid checkpoint")
+        if m.source_sha256 is not None and file_id(source) != m.source_sha256:
+            raise ValueError("checkpoint mismatch")
+        model = load_model(source, tok, device, m.model, expected_step=m.step)
+        if before != identity(source):
+            raise ValueError("checkpoint replaced")
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            422, "Source checkpoint changed, re-export the model"
+        ) from exc
+    return model
+
+
+@app.post("/api/export/generate/stream")
+def export_generate_stream(body: ExportGenerateConfig) -> StreamingResponse:
+    with gpu_slot(streaming=True):
+        try:
+            m = read_export(body.export_name, strict_files=True)
+            if m.format == "gguf":
+                raise HTTPException(422, "GGUF inference requires llama.cpp")
+            transformers = require_hf()[0] if m.format == "hf" else None
+            tok = export_tokenizer(m)
+            ids = prompt_ids(tok, body.prompt, body.chat)
+            if len(ids) + body.max_tokens > m.model.context_len:
+                raise HTTPException(422, "prompt + max_tokens exceeds context_len")
+            device = device_name()
+            if body.side == "fp32":
+                model = source_model(m, tok, device)
+            else:
+                validate_export_weights(m)
+                model = load_export_model(m, tok, device, transformers)
+            hf = m.format == "hf" and body.side == "exported"
+            return GenerationStream(generate(model, tok, ids, body, hf=hf))
+        except HTTPException:
+            raise
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Export not found") from exc
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            raise HTTPException(422, "Invalid export, re-export the model") from exc
+        except Exception as exc:
+            logger.exception("Export load failed")
+            raise HTTPException(500, "Model load failed, please retry") from exc
 
 
 @app.post("/api/generate/stream")

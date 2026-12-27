@@ -414,14 +414,20 @@
     <section role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden>
       <div class="chat-layout">
         <aside class="panel chat-settings" aria-label="生成設定">
-          <label class="field" for="ckpt-select"><span>チェックポイント / HF アダプター</span>
-            <select id="ckpt-select" disabled></select>
-          </label>
+          <div class="model-heading">
+            <label for="ckpt-select">モデル</label>
+            <button class="btn btn-quiet" type="button" id="chat-refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>一覧を更新</button>
+          </div>
+          <div class="field">
+            <select id="ckpt-select" aria-describedby="model-status export-info" disabled></select>
+          </div>
+          <p class="hint" role="status" id="model-status"></p>
           <p class="hint hf-hint" role="status" hidden></p>
           <label class="check"><input type="checkbox" id="compare-mode">比較モード（Before / After）</label>
           <label class="field" id="compare-field" hidden>モデル B（After）
             <select id="compare-ckpt" disabled></select>
           </label>
+          <div id="export-info" class="hint" hidden></div>
           <fieldset class="segmented" id="chat-mode">
             <legend class="visually-hidden">生成モード</legend>
             <label><input type="radio" name="mode" value="complete" checked><span>続き書き</span></label>
@@ -438,9 +444,9 @@
           </div>
           <div class="log" id="log" role="region" aria-label="生成結果" tabindex="0"></div>
           <form class="composer" id="composer">
-            <div id="chat-error" aria-live="assertive"></div>
+            <div id="chat-error" role="alert"></div>
             <label class="visually-hidden" for="prompt">プロンプト</label>
-            <textarea id="prompt" rows="3" placeholder="Once upon a time"></textarea>
+            <textarea id="prompt" aria-describedby="chat-error" rows="3" placeholder="Once upon a time"></textarea>
             <div class="composer-actions">
               <p class="hint"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> で生成、<kbd>Esc</kbd> で中断・クリア</p>
               <button type="button" class="btn btn-danger" id="gen-stop" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>中断</button>
@@ -550,7 +556,7 @@
         <div id="export-result"></div>
         <h3>書き出し済み</h3>
         <div id="export-history" aria-live="polite"></div>
-        <h3 id="benchmark-title">推論ベンチマーク・FP32 比較</h3>
+        <h3 id="benchmark-title">CPU 推論ベンチマーク・FP32 比較（greedy）</h3>
         <form id="benchmark-form" aria-labelledby="benchmark-title" aria-busy="false" novalidate>
           <fieldset disabled>
             <label class="field"><span>比較対象</span>

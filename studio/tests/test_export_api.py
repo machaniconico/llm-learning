@@ -397,3 +397,246 @@ def test_benchmark_hf_config(trained):
     path = EXPORTS / "a/config.json"
     path.write_text(path.read_text().replace('"llama"', '"other"'))
     assert bench().status_code == 422
+
+
+def stream(**kwargs):
+    return client.post(
+        "/api/export/generate/stream",
+        json={"export_name": "a", "prompt": " a ", "max_tokens": 1} | kwargs,
+    )
+
+
+def rejected(status=422, **params):
+    response = stream(**params)
+    assert response.status_code == status
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["detail"]
+    return response.json()["detail"]
+
+
+@pytest.mark.parametrize("precision", ["int8", "f32", "f16", "bf16"])
+def test_export_stream(trained, corpus, precision, monkeypatch):
+    from small_llm import generate
+    from small_llm.tokenizer import EOS
+
+    monkeypatch.setattr(server, "device_name", lambda: "cpu")
+    if precision == "int8":
+        int8()
+    else:
+        pytest.importorskip("transformers")
+        assert post(format="hf", precision=precision).status_code == 201
+    TOKENIZER.unlink()
+    histories = []
+    sample = generate.sample
+
+    def capture(logits, history, cfg):
+        histories.append(history.copy())
+        _, top = sample(logits, history, cfg)
+        return corpus.encode("a").ids[0], top
+
+    monkeypatch.setattr(generate, "sample", capture)
+    for chat in (False, True):
+        prompt = " 東京 "
+        ids = generate.prompt_ids(corpus, prompt, chat)
+        for side in ("fp32", "exported"):
+            response = stream(prompt=prompt, chat=chat, side=side, max_tokens=2)
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"].startswith("text/event-stream")
+            first, second, done, end = response.text.split("\n\n")
+            assert done == "event: done\ndata: {}" and not end
+            for event in (first, second):
+                assert event.startswith("event: token\ndata: ")
+                part = json.loads(event.split("data: ")[1])
+                assert part["text"] == "a" and len(part["top"]) == 10
+                assert all(
+                    set(c) == {"id", "token", "probability"} for c in part["top"]
+                )
+            assert histories[-2:] == [ids, [*ids, part["id"]]]
+    trained.unlink()
+    monkeypatch.setattr(generate, "sample", lambda *args: (EOS, []))
+    assert stream().text == stream(max_tokens=0).text == "event: done\ndata: {}\n\n"
+    assert rejected(404, side="fp32") == "Source checkpoint not found"
+
+
+def test_export_stream_limits(trained, monkeypatch):
+    from small_llm.config import ExportGenerateConfig
+
+    assert ExportGenerateConfig(export_name="a", prompt="").max_tokens == 128
+    assert ExportGenerateConfig(export_name="a", prompt="", max_tokens=1024)
+    rejected(404)
+    for name in ("", "x" * 81, ".", "/", "../a", "a/b", "東京"):
+        rejected(export_name=name)
+    for key in ("run_id", "which", "path", "device", "format"):
+        rejected(**{key: "a"})
+    for value in (-1, True, 1.0, "1", 1025):
+        rejected(max_tokens=value)
+    for params in (
+        {"prompt": 1},
+        {"chat": 1},
+        {"chat": True, "prompt": "　 "},
+        {"side": "before"},
+    ):
+        rejected(**params)
+    name = "x" * 80
+    assert post(export_name=name).status_code == 201
+    assert "llama.cpp" in rejected(export_name=name)
+    assert post(export_name="hf", format="hf").status_code == 201
+
+    def missing():
+        raise RuntimeError("HF dependencies missing")
+
+    monkeypatch.setattr(server, "hf_modules", missing)
+    for side in ("exported", "fp32"):
+        rejected(503, export_name="hf", side=side)
+    int8()
+    with server.gpu_slot():
+        assert rejected(409) == "GPU busy"
+    assert stream(prompt="", max_tokens=31, top_k=1).status_code == 200
+    assert stream(prompt="a", chat=True, max_tokens=28).status_code == 200
+    monkeypatch.setattr(
+        server, "load_export_model", lambda *args: pytest.fail("allocated")
+    )
+    rejected(prompt="a", chat=True, max_tokens=29)
+    rejected(prompt="a" * 32, max_tokens=0)
+
+
+def test_export_stream_integrity(trained, monkeypatch):
+    int8()
+    folder = EXPORTS / "a"
+    manifest = folder / "manifest.json"
+    m = json.loads(manifest.read_text())
+    for change in (
+        {"tokenizer": "0" * 64},
+        {"model": m["model"] | {"context_len": 64}},
+        {"path": "/private"},
+    ):
+        manifest.write_text(json.dumps(m | change))
+        assert "/private" not in rejected()
+    manifest.write_text(json.dumps(m))
+    extra = folder / "extra"
+    extra.touch()
+    assert export.list_exports()
+    rejected()
+    extra.unlink()
+    for path in (
+        folder / "tokenizer.json",
+        folder / "model.int8.pt",
+        manifest,
+        folder,
+        trained,
+    ):
+        other = Path("other")
+        path.rename(other)
+        path.symlink_to(other.absolute())
+        rejected(side="fp32" if path == trained else "exported")
+        path.unlink()
+        other.rename(path)
+    for path in (folder / "tokenizer.json", folder / "model.int8.pt", manifest):
+        raw = path.read_bytes()
+        path.write_bytes(b"!" * len(raw))
+        rejected()
+        path.write_bytes(raw)
+    assert stream().status_code == 200
+    state = read_state(trained)
+    state["model"]["norm.weight"][0] += 1
+    save(trained, state)
+    assert rejected(side="fp32") == "Source checkpoint changed, re-export the model"
+    del m["source_sha256"]
+    manifest.write_text(json.dumps(m))
+    assert stream(side="fp32").status_code == 200
+    save(trained, state | {"model": None})
+    assert (
+        rejected(422, side="fp32") == "Source checkpoint changed, re-export the model"
+    )
+    save(trained, state | {"step": 3})
+    rejected(side="fp32")
+    save(trained, state)
+    load = server.load_model
+
+    def replace(*args, **kwargs):
+        model = load(*args, **kwargs)
+        save(trained, state)
+        return model
+
+    monkeypatch.setattr(server, "load_model", replace)
+    rejected(side="fp32")
+    assert stream().status_code == 200
+
+
+@pytest.mark.parametrize("filename", ["manifest.json", "tokenizer.json"])
+def test_export_stream_before_invalid_export(trained, filename):
+    int8()
+    folder = EXPORTS / "a"
+    moved = folder.rename(EXPORTS / "moved")
+    assert rejected(404, side="fp32") == "Export not found"
+    moved.rename(folder)
+    path = folder / filename
+    path.write_bytes(b"!" * path.stat().st_size)
+    assert rejected(side="fp32") == "Invalid export, re-export the model"
+
+
+def test_export_stream_hf_corruption(trained):
+    pytest.importorskip("transformers")
+    assert post(format="hf").status_code == 201
+    for name in ("config.json", "model.safetensors"):
+        path = EXPORTS / "a" / name
+        raw = path.read_bytes()
+        path.write_bytes(
+            raw.replace(b'"llama"', b'"other"')
+            if name.endswith("json")
+            else bytes(len(raw))
+        )
+        rejected()
+        path.write_bytes(raw)
+    assert stream().status_code == 200
+
+
+@pytest.mark.parametrize(
+    "failure", ["http.response.start", "http.response.body", "forward"]
+)
+def test_export_stream_disconnect(trained, monkeypatch, failure):
+    from starlette.requests import ClientDisconnect
+
+    from small_llm import generate
+    from small_llm.config import ExportGenerateConfig
+
+    int8()
+
+    async def send(message):
+        if message["type"] == failure:
+            raise OSError("disconnect")
+        assert b"event: done" not in message.get("body", b"")
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    def fail(*args):
+        raise RuntimeError("forward")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            generate, "sample", fail if failure == "forward" else lambda *args: (6, [])
+        )
+        response = server.export_generate_stream(
+            ExportGenerateConfig(export_name="a", prompt="", max_tokens=2)
+        )
+        with pytest.raises(RuntimeError if failure == "forward" else ClientDisconnect):
+            asyncio.run(
+                response(
+                    {"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send
+                )
+            )
+    assert not server.gpu.locked()
+    assert stream().status_code == 200
+
+
+def test_export_stream_load_error_retry(trained, monkeypatch):
+    int8()
+
+    def fail(*args):
+        raise OSError("/private/device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "load_export_model", fail)
+        assert "/private" not in rejected(500)
+    assert stream().status_code == 200

@@ -1126,9 +1126,270 @@ async function checkMethodReadiness(browser) {
   await page.close();
 }
 
+async function checkExportChat(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const long = 'a'.repeat(80);
+  const make = (export_name, format, precision) => ({ export_name, format, precision,
+    run_id: 'base', which: 'best', step: 12, path: 'exports/' + export_name, artifact_bytes: 4096, model: { context_len: 64 } });
+  const items = [make('base', 'checkpoint', 'int8'), make(long, 'hf', 'f16'), make('gg', 'gguf', 'q8_0')];
+  const checkpoint = (run_id, which = 'latest') => ({ run_id, which, step: 12, config: { context_len: 64 } });
+  const replies = {
+    '/api/checkpoints': [checkpoint('pretrain')],
+    '/api/hf/adapters': { available: true, adapters: [] }, '/api/lora/adapters': [],
+    '/api/exports': [], '/api/runs': [],
+  };
+  let fail, stale;
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.host !== 'studio.test') return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.fulfill({
+      path: path.join(__dirname, '../src/small_llm/web', url.pathname === '/' ? 'index.html' : url.pathname),
+    });
+    if (url.pathname === fail) return route.fulfill({ status: 500, json: {} });
+    if (url.pathname === '/api/exports' && stale === true) {
+      return new Promise((resolve) => { stale = () => resolve(route.fulfill({ json: [] })); });
+    }
+    return route.fulfill({ json: replies[url.pathname] ?? {} });
+  });
+  // Control EOF independently of the SSE done event.
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.sent = [];
+    window.fetch = async (url, init) => {
+      if (!url.endsWith('/generate/stream')) return original(url, init);
+      const body = JSON.parse(init.body);
+      window.sent.push({ url, body });
+      const before = body.side === 'fp32';
+      if (before && window.failure === 'missing') return Response.json({ detail: 'Source checkpoint not found' }, { status: 404 });
+      if (before && window.failure === 'source-changed') return Response.json({ detail: 'Source checkpoint changed, re-export the model' }, { status: 422 });
+      if (before && window.failure === 'export-missing') return Response.json({ detail: 'Export not found' }, { status: 404 });
+      if (before && window.failure === 'export-invalid') return Response.json({ detail: 'Invalid export, re-export the model' }, { status: 422 });
+      if (!before && window.failure === 'busy') return Response.json({ detail: 'GPU busy' }, { status: 409 });
+      const top = Array.from({ length: 10 }, (_, id) => ({ id, token: 'a', probability: 0.1 }));
+      const token = { id: 7, text: before ? '元の文' : '東京'.repeat(60), top };
+      return new Response(new ReadableStream({ start(controller) {
+        const write = (s) => controller.enqueue(new TextEncoder().encode(s));
+        if (body.max_tokens && window.failure !== 'eos') write('event: token\ndata: ' + JSON.stringify(token) + '\n\n');
+        if (before || window.failure !== 'cut') write('event: done\ndata: {}\n\n');
+        if (before && window.failure === 'wait') {
+          window.finish = () => controller.close();
+          init.signal.addEventListener('abort', () => controller.error(init.signal.reason));
+        } else controller.close();
+      } }));
+    };
+  });
+  // Let INT8 render before the initial checkpoint list arrives.
+  let releaseCheckpoints;
+  const pending = new Promise((resolve) => { releaseCheckpoints = resolve; });
+  const delayCheckpoints = async (route) => {
+    await pending;
+    await route.fallback();
+  };
+  await page.route('**/api/checkpoints', delayCheckpoints);
+  replies['/api/exports'] = [items[0]];
+  await page.goto('http://studio.test/#chat');
+  const select = page.locator('#ckpt-select');
+  await select.locator('option[value="export:base"]').waitFor({ state: 'attached' });
+  assert.equal(await select.inputValue(), '');
+  assert(await select.isEnabled());
+  assert(await page.isDisabled('#gen-send'));
+  releaseCheckpoints();
+  await page.waitForSelector('#ckpt-select[aria-busy=false]');
+  assert.equal(await select.inputValue(), 'pretrain/latest');
+  await page.unroute('**/api/checkpoints', delayCheckpoints);
+
+  replies['/api/exports'] = [];
+  await page.reload();
+  const sent = () => page.evaluate(() => window.sent);
+  const prompt = page.locator('#prompt');
+  const mode = (name) => page.locator(`#chat-mode input[value="${name}"]`).check();
+  const failure = (value) => page.evaluate((v) => { window.failure = v; }, value);
+  const send = async () => {
+    await page.click('#gen-send');
+    await page.waitForSelector('#gen-send:enabled');
+  };
+  const refresh = async () => {
+    await page.click('#chat-refresh');
+    await page.waitForSelector('#ckpt-select[aria-busy=false]');
+  };
+  await page.waitForSelector('#ckpt-select[aria-busy=false]');
+  const chatSelects = [select, page.locator('#compare-ckpt')];
+  for (const model of chatSelects) {
+    assert.equal(await model.getAttribute('data-chosen'), null);
+    assert.equal(await model.inputValue(), 'pretrain/latest');
+  }
+  replies['/api/checkpoints'].unshift(checkpoint('aaa'));
+  await refresh();
+  for (const model of chatSelects) {
+    assert.equal(await model.locator('option').first().getAttribute('value'), 'aaa/latest');
+    assert.equal(await model.inputValue(), 'pretrain/latest');
+  }
+  replies['/api/checkpoints'] = [checkpoint('base', 'best')];
+  replies['/api/hf/adapters'].adapters = ['adapter'];
+  replies['/api/exports'] = items;
+  await refresh();
+  assert.equal(await select.inputValue(), 'base/best');
+  assert.equal(await chatSelects[1].inputValue(), 'adapter/HF');
+  assert.deepEqual(await select.locator('optgroup').evaluateAll((a) => a.map((g) => g.label)),
+    ['チェックポイント', 'HF LoRA アダプター', '書き出し済みモデル']);
+  assert(await select.locator('[value="export:gg"]').isDisabled());
+  assert.match(await select.textContent(), /Studio で推論不可/);
+  assert.equal(await page.locator('#insp-ckpt option[value^="export:"]').count(), 0);
+  await prompt.fill('下書き');
+  const row = page.locator('#export-history .export-row').nth(1);
+  const fits = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+    [...document.querySelectorAll('.turn, .comparison section, .export-row')].every((el) => el.scrollWidth <= el.clientWidth + 1)));
+  for (const compare of [true, false]) {
+    for (const keyboard of [true, false]) {
+      await page.click('#tab-inspector');
+      await page.waitForSelector('#export-history[aria-busy=false]');
+      const button = row.getByRole('button', { name: compare ? 'FP32 と比較' : 'チャットで試す' });
+      await button.focus();
+      const box = await button.boundingBox();
+      assert(box.width >= 44 && box.height >= 44);
+      if (keyboard) await button.press('Enter');
+      else await button.click();
+      assert(page.url().endsWith('#chat'));
+      assert.equal(await select.inputValue(), 'export:' + long);
+      assert.equal(await page.isChecked('#compare-mode'), compare);
+      assert(await page.isChecked('#chat-mode [value=chat]'));
+      assert(await prompt.evaluate((el) => el === document.activeElement));
+      assert.equal(await prompt.inputValue(), '下書き');
+      assert.deepEqual(await sent(), []);
+    }
+  }
+  for (const name of ['base', long]) {
+    await select.selectOption('export:' + name);
+    for (const chat of [false, true]) {
+      await mode(chat ? 'chat' : 'complete');
+      assert.equal(await page.getAttribute('#s-max_tokens', 'max'), chat ? '61' : '63');
+      await prompt.fill(' 東京 ');
+      await send();
+      const { url, body } = (await sent()).at(-1);
+      assert.equal(url, '/api/export/generate/stream');
+      assert.deepEqual(body, { export_name: name, chat, side: 'exported', prompt: ' 東京 ',
+        max_tokens: 61, top_k: 40, top_p: 0.95, temperature: 0.8, repetition_penalty: 1 });
+      assert.equal(await page.locator('.prob').count(), 10);
+    }
+  }
+  assert.equal(await page.evaluate(() => localStorage.getItem('slm-observed')), null);
+  await failure('eos');
+  await prompt.fill('空');
+  await send();
+  assert.match(await page.innerText('#gen-meta'), /最初のトークン/);
+  await page.press('#s-max_tokens', 'Home');
+  await prompt.fill('ゼロ');
+  await send();
+  assert.match(await page.innerText('#gen-meta'), /最大トークン数 0/);
+  await page.press('#s-max_tokens', 'ArrowRight');
+  await page.check('#compare-mode');
+  assert(!await page.isVisible('#compare-ckpt'));
+  assert.match(await page.innerText('#export-info'), /旧書き出し/);
+  const latest = page.locator('.comparison').last();
+  const wait = async () => {
+    await failure('wait');
+    await prompt.fill('比較');
+    await page.click('#gen-send');
+    await latest.getByText('元の文').waitFor();
+    assert(await select.isDisabled());
+    assert.equal((await sent()).at(-1).body.side, 'fp32');
+  };
+  await wait();
+  await page.click('#tab-inspector');
+  await page.waitForSelector('#export-history[aria-busy=false]');
+  assert(await row.locator('button').first().isDisabled());
+  assert.match(await row.innerText(), /生成中/);
+  await page.click('#tab-chat');
+  await page.evaluate(() => window.finish());
+  await page.waitForSelector('#gen-send:enabled');
+  const [before, after] = (await sent()).slice(-2);
+  assert.deepEqual(after.body, { ...before.body, side: 'exported' });
+  assert.match(await latest.innerText(), /Before · 元 FP32.*base.*best.*12/s);
+  assert.match(await latest.innerText(), /After · a+ · HF Llama FP16/);
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') await page.click('#theme-toggle');
+    for (const [width, height] of [[375, 812], [812, 375], [1280, 900], [640, 450]]) {
+      await page.setViewportSize({ width, height });
+      await fits();
+      const [a, b] = await latest.locator('section').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+      assert(width <= 767 ? b.y > a.y && b.x === a.x : b.x > a.x && b.y === a.y);
+      await page.click('#tab-inspector');
+      await page.waitForSelector('#export-history[aria-busy=false]');
+      await fits();
+      await row.locator('button').first().focus();
+      await page.keyboard.press('Tab');
+      assert(await row.locator('button').last().evaluate((el) => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'));
+      await page.click('#tab-chat');
+    }
+  }
+  await wait();
+  await prompt.fill('新しい下書き');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#gen-send:enabled');
+  assert.match(await latest.innerText(), /中断.*未実行/s);
+  assert.equal(await prompt.inputValue(), '新しい下書き');
+  for (const value of ['missing', 'busy', 'cut', 'ok']) {
+    await failure(value);
+    await send();
+    if (value === 'ok') {
+      assert.match(await page.innerText('#gen-meta'), /比較完了/);
+      break;
+    }
+    assert.equal(await prompt.inputValue(), '新しい下書き');
+    assert(await page.isVisible('#chat-error[role=alert]'));
+    assert.match(await latest.innerText(), value === 'missing' ? /未実行/ : value === 'busy' ? /元の文.*GPU/s : /元の文.*接続.*東京/s);
+    if (value === 'missing') assert.match(await page.innerText('#chat-error'), /元のチェックポイント.*単体でも生成できます/s);
+  }
+  await prompt.fill('新しい質問');
+  await failure('source-changed');
+  await send();
+  assert.match(await page.innerText('#chat-error'), /元のモデルを確認できません.*単体でも生成できます/s);
+  for (const [value, title] of [['export-missing', /書き出し済みモデルが見つかりません/],
+    ['export-invalid', /書き出し済みモデルを読み込めません/]]) {
+    await failure(value);
+    const requests = (await sent()).length;
+    await send();
+    const attempts = (await sent()).slice(requests);
+    assert.deepEqual(attempts.map(({ body }) => body.side), ['fp32']);
+    assert.match(await latest.innerText(), /未実行/);
+    const error = await page.innerText('#chat-error');
+    assert.doesNotMatch(error, /元のチェックポイント|元のモデル|単体でも生成できます/);
+    assert.match(error, title);
+  }
+  for (fail of ['/api/checkpoints', '/api/exports', '/api/hf/adapters']) {
+    await refresh();
+    assert.equal(await select.inputValue(), 'export:' + long);
+    if (fail.endsWith('adapters')) assert.match(await page.innerText('.chat-settings .hf-hint'), /利用状況を取得できません/);
+    else assert.match(await page.innerText('#model-status'), /取得に失敗/);
+  }
+  fail = null;
+  replies['/api/hf/adapters'].available = false;
+  await refresh();
+  assert(await select.locator('[value="export:' + long + '"]').isDisabled());
+  assert(await page.isDisabled('#gen-send'));
+  await select.selectOption('export:base');
+  stale = true;
+  await Promise.all([page.waitForRequest('**/api/exports'), page.click('#chat-refresh')]);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForSelector('#ckpt-select[aria-busy=false]');
+  await stale();
+  assert.equal(await select.inputValue(), 'export:base');
+  items.shift();
+  await refresh();
+  assert.equal(await select.inputValue(), '');
+  assert.match(await page.innerText('#model-status'), /選び直し/);
+  assert(await page.isDisabled('#gen-send'));
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
+    await checkExportChat(browser);
     await check(browser);
     await checkGuide(browser);
     await checkExport(browser);

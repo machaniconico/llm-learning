@@ -380,3 +380,29 @@ def test_benchmark_context_and_eos(corpus, chat, monkeypatch):
     assert shorter["token_match_rate"] == 0.5
     assert not shorter["exact_match"]
     assert benchmark._compare([EOS], [3, EOS], m)["first_diff_index"] == 0
+
+
+def test_export_sampling_and_utf8(corpus, monkeypatch):
+    from small_llm import generate
+    from small_llm.config import GenerateConfig
+    from small_llm.tokenizer import EOS
+
+    cfg = GenerateConfig(top_p=1e-100)
+    token, top = generate.sample(torch.tensor([1000.0, -1000.0]), [], cfg)
+    assert token == 0 and [x["probability"] for x in top] == [1, 0]
+    ids = corpus.encode("東").ids
+    assert len(ids) == 3
+    for hf in (False, True):
+
+        def samples(*args):
+            for t in [*ids, ids[0], EOS]:
+                yield t, [{"id": t, "probability": 1.0}]
+
+        monkeypatch.setattr(
+            generate, "hf_export_ids" if hf else "generate_ids", samples
+        )
+        parts = list(generate.generate(None, corpus, [1], cfg, hf=hf))
+        assert [p["id"] for p in parts] == [*ids, ids[0], None]
+        assert "".join(p["text"] for p in parts) == "東�"
+        assert parts[-1] == {"id": None, "text": "�", "top": []}
+        assert parts[0]["top"][0]["token"] == corpus.id_to_token(ids[0])

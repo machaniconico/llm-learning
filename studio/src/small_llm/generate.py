@@ -34,7 +34,9 @@ def sample(
         values, indices = scores.sort(descending=True)
     probs = values.softmax(0)
     if cfg.top_p < 1:
-        probs = probs.masked_fill(probs.cumsum(0) - probs >= cfg.top_p, 0)
+        remove = probs.cumsum(0) - probs >= cfg.top_p
+        remove[0] = False
+        probs = probs.masked_fill(remove, 0)
         probs /= probs.sum()
     choice = int(indices[torch.multinomial(probs, 1)])
     candidates = [
@@ -72,11 +74,34 @@ def generate_ids(
         history.append(token)
 
 
+def hf_export_ids(model, prompt: list[int], cfg: GenerateConfig):
+    history = prompt.copy()
+    cache = None
+    for _ in range(cfg.max_tokens):
+        with torch.inference_mode():
+            ids = torch.tensor(
+                [history if cache is None else history[-1:]], device=model.device
+            )
+            output = model(ids, cache=cache, use_cache=True, logits_to_keep=1)
+            cache = output.cache
+            token, top = sample(output.logits[0, -1], history, cfg)
+        yield token, top
+        if token == EOS:
+            break
+        history.append(token)
+
+
 def generate(
-    model: Transformer, tok: Tokenizer, prompt: list[int], cfg: GenerateConfig
+    model: torch.nn.Module,
+    tok: Tokenizer,
+    prompt: list[int],
+    cfg: GenerateConfig,
+    *,
+    hf: bool = False,
 ) -> Generator[dict, None, None]:
     pending: list[int] = []
-    for token, top in generate_ids(model, prompt, cfg):
+    samples = hf_export_ids if hf else generate_ids
+    for token, top in samples(model, prompt, cfg):
         if token == EOS:
             break
         if token >= len(SPECIAL):

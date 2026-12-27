@@ -593,3 +593,82 @@ def list_exports() -> list[dict]:
         except (OSError, ValueError):
             continue
     return sorted(items, key=lambda m: m["created_at"], reverse=True)
+
+
+def export_tokenizer(m: Manifest) -> Tokenizer:
+    try:
+        tok = load_tokenizer(Path(m.path) / "tokenizer.json")
+    except OSError:
+        raise
+    except Exception as exc:
+        raise ValueError("invalid export tokenizer") from exc
+    if fingerprint(tok) != m.tokenizer or tok.get_vocab_size() != m.model.vocab_size:
+        raise ValueError("export tokenizer mismatch")
+    return tok
+
+
+def validate_export_weights(m: Manifest) -> None:
+    weights = _expected(m.model)
+    if m.model.tie_weights:
+        del weights["head.weight"]
+    params = list(weights.values())
+    if sum(p.nbytes for p in params) != m.source_weight_bytes:
+        raise ValueError("invalid source weight size")
+    if m.format == "checkpoint":
+        size = sum(
+            p.nbytes if p.ndim == 1 else p.numel() + 4 * p.size(0) for p in params
+        )
+    else:
+        from safetensors import SafetensorError, safe_open
+
+        path = Path(m.path)
+        for name, config in hf_configs(m.model, weights, m.precision).items():
+            if json.loads((path / name).read_bytes()) != config:
+                raise ValueError(f"invalid HF {name}")
+        size = 0
+        try:
+            with safe_open(path / "model.safetensors", framework="pt") as file:
+                expected = {
+                    name: x.shape for name, x, _ in _mapped(m.model, weights, False)
+                }
+                if set(file.keys()) != expected.keys():
+                    raise ValueError("invalid HF weight keys")
+                for name, shape in expected.items():
+                    tensor = file.get_tensor(name)
+                    if (
+                        tensor.shape != shape
+                        or tensor.dtype != DTYPES[m.precision]
+                        or not tensor.isfinite().all()
+                    ):
+                        raise ValueError("invalid HF weight")
+                    size += tensor.nbytes
+        except SafetensorError as exc:
+            raise ValueError("invalid HF weights") from exc
+    if size != m.export_weight_bytes:
+        raise ValueError("invalid export weight size")
+
+
+def load_export_model(
+    m: Manifest, tok: Tokenizer, device: str, transformers
+) -> torch.nn.Module:
+    path = Path(m.path)
+    if m.format == "checkpoint":
+        model = load_int8_checkpoint(path / "model.int8.pt", tok, device)
+        if model.config != m.model:
+            raise ValueError("INT8 model mismatch")
+        return model
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        path,
+        local_files_only=True,
+        trust_remote_code=False,
+        use_safetensors=True,
+        dtype="auto",
+    )
+    expected = hf_configs(m.model, _expected(m.model), m.precision)["config.json"]
+    if model.dtype != DTYPES[m.precision] or any(
+        getattr(model.config, key, None) != value
+        for key, value in expected.items()
+        if key not in ("dtype", "rope_parameters")
+    ):
+        raise ValueError("HF model mismatch")
+    return model.to(device).eval()

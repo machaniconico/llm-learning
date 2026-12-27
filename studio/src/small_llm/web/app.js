@@ -1,5 +1,5 @@
 // Small LLM Studio: FastAPI (server.py) の API だけを使う画面ロジック。
-// 動的な文字列は必ず textContent / createTextNode 経由で挿入する(innerHTML は使わない)。
+// 動的な文字列は必ず textContent / createTextNode 経由で挿入する。
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -37,6 +37,8 @@ const state = {
   pollTimer: 0,
   gen: null,
   generationSeq: 0,
+  draftRevision: 0,
+  modelsChanged: false,
   insp: null,
   node: 'attn', // Model Inspector で選択中の層。プリセットを切り替えても保つ。
   nodeKey: 'attn', // 同じ層が図に 2 つある場合に、押した方を覚える。
@@ -190,7 +192,9 @@ function advise(status, message) {
   if (/run exists/.test(message)) return tell('同じ Run ID が既にあります', '別の Run ID を指定するか、詳細設定の「チェックポイントから再開」を有効にしてください。');
   if (/training settings changed|cannot resume/.test(message)) return tell('再開できません', `再開には保存時と同じ設定が必要です (変えられるのは最大ステップだけです)。詳細: ${message}`);
   if (/out of memory/i.test(message)) return tell('GPU メモリが足りません', 'バッチサイズを下げて勾配累積を増やすか、小さいプリセットを選んでください。');
-  if (/context_len/.test(message)) return tell('プロンプトが長すぎます', 'このモデルのコンテキスト長を超えています。プロンプトを短くしてください。');
+  if (status === 404 && message === 'Export not found') return tell('書き出し済みモデルが見つかりません', '書き出し一覧を更新して選び直してください。');
+  if (/Invalid export/.test(message)) return tell('書き出し済みモデルを読み込めません', 'ファイルを確認し、新しい出力名で書き出し直してください。');
+  if (/context_len/.test(message)) return tell('プロンプトが長すぎます', 'このモデルのコンテキスト長を超えています。入力を短くするか、最大トークン数を下げてください。');
   if (status === 422) return tell('入力内容を確認してください (422)', message);
   if (status === 404) return tell('見つかりません (404)', `一覧を更新して選び直してください。詳細: ${message}`);
   return tell('処理に失敗しました', `サーバーのログを確認してください。詳細: ${message}`);
@@ -282,7 +286,7 @@ function selectTab(name, focus = false) {
   }
   if (name !== 'tokenizer') pauseBpe();
   if (name === 'guide' || name === 'training') refreshGuide();
-  if (name === 'inspector') refreshExports();
+  if (name === 'inspector' || name === 'chat') refreshModels();
   history.replaceState(null, '', `#${name}`);
 }
 
@@ -1237,8 +1241,12 @@ function bindTraining() {
 
 /* ================= チェックポイント ================= */
 
-const ckptKey = (c) => `${c.run_id}/${c.which}`;
-const selectedCheckpoint = () => state.checkpoints.find((c) => ckptKey(c) === $('#ckpt-select').value);
+let exportsList = [];
+let exportStatus = '';
+let exportsKey = null;
+const chatModels = () => [...state.checkpoints, ...exportsList];
+const ckptKey = (c) => c.kind === 'export' ? `export:${c.manifest.export_name}` : `${c.run_id}/${c.which}`;
+const selectedCheckpoint = () => chatModels().find((c) => ckptKey(c) === $('#ckpt-select').value);
 let checkpointsKey = null;
 let modelRevision = 0;
 const posttrainModels = { adapters: [], customError: false, adapterError: false, hf: null, pending: true };
@@ -1262,6 +1270,7 @@ function renderAdapters(runs, failed) {
 async function refreshCheckpoints() {
   const revision = ++modelRevision;
   posttrainModels.pending = true;
+  syncModelStatus();
   renderGuideMatrix();
   renderJobMethod();
   const [custom, hf, lora] = await Promise.allSettled([
@@ -1290,27 +1299,20 @@ async function refreshCheckpoints() {
   updateGuideSources(list);
   syncGuideControls();
   renderJobMethod();
-  if (custom.status === 'rejected' && !list.length && !adapters.length && checkpointsKey === null) {
-    $('#chat-error').replaceChildren(errorNotice(custom.reason));
-    return;
-  }
+  renderChatModels();
+  syncExportActions();
   if (key === checkpointsKey) return;
-  if (checkpointsKey === null) $('#chat-error').replaceChildren();
   checkpointsKey = key;
   const sources = [...new Set(list.map((c) => c.run_id))];
   $('#source-list').replaceChildren(...sources.map((id) => h('option', { value: id })));
-  for (const select of [$('#ckpt-select'), $('#compare-ckpt'), $('#insp-ckpt'), attentionSelect]) {
-    const chat = ['ckpt-select', 'compare-ckpt'].includes(select.id);
-    const items = chat ? state.checkpoints : list;
+  for (const select of [$('#insp-ckpt'), attentionSelect]) {
+    const items = list;
     const previous = select.value;
-    const options = items.map((c) => h('option', { value: ckptKey(c) },
-      c.which === 'HF' ? `${c.run_id} / HF LoRA` : `${c.run_id} / ${c.which} (step ${fmtInt(c.step)})`));
+    const options = items.map((c) => h('option', { value: ckptKey(c) }, checkpointLabel(c)));
     if (!items.length || select.id === 'insp-ckpt') options.unshift(h('option', { value: '' }, items.length ? '選択なし' : 'チェックポイントなし'));
     select.replaceChildren(...options);
-    select.disabled = !items.length || (chat && Boolean(state.gen));
+    select.disabled = !items.length;
     if (items.some((c) => ckptKey(c) === previous)) select.value = previous;
-    else if (select.id === 'compare-ckpt' && items.length) select.value = ckptKey(items.find((c) => c !== selectedCheckpoint()) ?? items[0]);
-    else if (chat && items.length) select.value = ckptKey(items.find((c) => c.which === 'latest') ?? items[0]);
   }
   $('#attn-empty').hidden = Boolean(list.length);
   $('#attn-form').hidden = !list.length;
@@ -1318,11 +1320,85 @@ async function refreshCheckpoints() {
   if (!list.length || attentionSelect.value !== previousAttentionKey || attentionStep !== previousAttentionStep) {
     resetAttention();
   }
-  syncContextLimit();
   renderInspector();
 }
 
 /* ================= Chat & Playground ================= */
+
+function refreshModels() {
+  return Promise.all([refreshCheckpoints(), refreshExports()]);
+}
+
+function exportReason(m) {
+  if (m.format === 'gguf') return 'Studio で推論不可（llama.cpp が必要です）';
+  if (m.format !== 'hf' || posttrainModels.hf) return '';
+  if (posttrainModels.hf === false) return 'uv run --extra hf llm studio で再起動してください。';
+  return posttrainModels.pending ? 'HF を確認中' : 'HF の利用状況を取得できません。一覧を更新してください。';
+}
+
+const checkpointLabel = (c) => `${c.run_id} / ${c.which} (step ${fmtInt(c.step)})`;
+const exportLabel = (m) => `${m.export_name} · ${m.format === 'hf' ? 'HF Llama' : exportFormats[m.format]} ${exportLabels[m.precision]}`;
+const sourceLabel = (m) => `元 FP32（${m.run_id} / ${m.which} / step ${fmtInt(m.step)}）`;
+const legacyHint = '旧書き出し。元重みは step・構成で照合。同じ重みか確認するには書き出し直してください。';
+
+function syncModelStatus() {
+  const busy = posttrainModels.pending || exportStatus === 'loading';
+  $('#ckpt-select').setAttribute('aria-busy', String(busy));
+  const messages = [];
+  if (busy) messages.push('モデル一覧を読み込み中…');
+  if (posttrainModels.customError) messages.push('チェックポイントの取得に失敗しました。');
+  if (exportStatus === 'error') messages.push('書き出し一覧の取得に失敗しました。');
+  if (!posttrainModels.pending && !posttrainModels.customError && !state.checkpoints.some((c) => c.which !== 'HF')) messages.push('チェックポイントはありません。');
+  if (exportStatus === 'empty') messages.push('書き出し済みモデルはありません。');
+  if ($('#ckpt-select').dataset.missing || (!$('#compare-field').hidden && $('#compare-ckpt').dataset.missing)) {
+    messages.push('選択したモデルがありません。選び直してください。');
+  }
+  $('#model-status').textContent = messages.join(' ');
+}
+
+function renderChatModels() {
+  syncModelStatus();
+  state.modelsChanged = Boolean(state.gen);
+  if (state.gen) return;
+  const checkpoints = state.checkpoints.filter((c) => c.which !== 'HF');
+  const adapters = state.checkpoints.filter((c) => c.which === 'HF');
+  for (const select of [$('#ckpt-select'), $('#compare-ckpt')]) {
+    const primary = select.id === 'ckpt-select';
+    const groups = [];
+    const group = (label, items, describe) => {
+      if (!items.length) return;
+      groups.push(h('optgroup', { label }, items.map((c) => {
+        const reason = c.manifest && exportReason(c.manifest);
+        return h('option', { value: ckptKey(c), disabled: Boolean(reason) },
+          describe(c) + (reason ? ' · ' + reason : ''));
+      })));
+    };
+    group('チェックポイント', checkpoints, checkpointLabel);
+    group('HF LoRA アダプター', adapters, (c) => `${c.run_id} / HF LoRA`);
+    if (primary) group('書き出し済みモデル', exportsList, (c) => exportLabel(c.manifest));
+    const key = select.dataset.chosen;
+    const previous = select.value;
+    select.replaceChildren(...groups);
+    const options = [...select.options];
+    select.disabled = !options.length;
+    delete select.dataset.missing;
+    if (key && !options.some((o) => o.value === key)) {
+      select.dataset.missing = 'true';
+      select.prepend(h('option', { value: '', disabled: true }, 'モデルを選び直してください'));
+      select.value = '';
+    } else if (key || options.some((o) => o.value === previous)) {
+      select.value = key || previous;
+    } else if (primary && posttrainModels.pending && !checkpoints.length) {
+      select.prepend(h('option', { value: '', disabled: true }, 'チェックポイントを読み込み中…'));
+      select.value = '';
+    } else {
+      const preferred = primary ? checkpoints.find((c) => c.which === 'latest')
+        : state.checkpoints.find((c) => ckptKey(c) !== $('#ckpt-select').value);
+      select.value = (preferred && ckptKey(preferred)) || options.find((o) => !o.disabled)?.value || '';
+    }
+  }
+  syncContextLimit();
+}
 
 const SLIDERS = [
   { key: 'max_tokens', label: 'Max tokens', min: 1, max: 1024, step: 1, value: 128 },
@@ -1348,24 +1424,48 @@ function renderSliders() {
 }
 
 function comparisonModel() {
-  return $('#compare-mode').checked && state.checkpoints.find((c) => ckptKey(c) === $('#compare-ckpt').value);
+  if (!$('#compare-mode').checked) return null;
+  const selected = selectedCheckpoint();
+  if (selected?.manifest) return selected;
+  return state.checkpoints.find((c) => ckptKey(c) === $('#compare-ckpt').value);
 }
 
 function syncContextLimit() {
   const input = $('#s-max_tokens');
   const selected = selectedCheckpoint();
-  $('#compare-field').hidden = !$('#compare-mode').checked;
+  const m = selected?.manifest;
+  const compare = $('#compare-mode').checked;
+  $('#compare-field').hidden = !compare || Boolean(m);
+  const info = $('#export-info');
+  info.hidden = !m;
+  info.replaceChildren();
+  if (m) {
+    if (compare) {
+      info.append(h('strong', null, 'Before · ' + sourceLabel(m)));
+      if (!m.source_sha256) info.append(h('p', null, legacyHint));
+    }
+    info.append(h('strong', null, (compare ? 'After · ' : '') + exportLabel(m)));
+    if (compare) info.append(h('p', null, '同じ設定で順に生成します。抽選により結果は毎回変わります。'));
+    if (m.precision === 'int8') info.append(h('p', null, 'INT8 の重みは読み込み時に FP32 に展開します。'));
+    if (compare || m.precision === 'int8') info.append(h('p', null, 'Studio は CUDA で自動キャストを使います。'));
+    if (exportReason(m)) info.append(h('p', null, exportReason(m)));
+  }
+  syncModelStatus();
   $('#chat-mode').hidden = selected?.which === 'HF';
   $('.topk').hidden = $('#chat-mode').hidden || $('#compare-mode').checked;
   $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
   renderLogEmpty();
-  input.max = Math.min(selected?.config?.context_len ?? 1024, comparisonModel()?.config?.context_len ?? Infinity);
+  input.min = m ? 0 : 1;
+  const reserve = m ? (chatMode() === 'chat' ? 3 : 1) : 0;
+  input.max = Math.max(0, Math.min(1024, (selected?.config?.context_len ?? 1024) - reserve, comparisonModel()?.config?.context_len ?? Infinity));
   $('output[for="s-max_tokens"]').textContent = input.value;
 }
 
 /** 生成はチェックポイントがある時だけ、履歴の消去は消す対象がある時だけ押せる。 */
 function syncChatActions() {
-  $('#gen-send').disabled = Boolean(state.gen) || !state.checkpoints.length;
+  const selected = selectedCheckpoint();
+  $('#gen-send').disabled = Boolean(state.gen) || !selected || Boolean(selected.manifest && exportReason(selected.manifest))
+    || ($('#compare-mode').checked && !comparisonModel());
   $('#chat-clear').disabled = !state.gen && !$('#log .turn');
 }
 
@@ -1373,10 +1473,14 @@ function renderLogEmpty() {
   syncChatActions();
   const log = $('#log');
   if ($('.turn', log)) return;
-  if (!state.checkpoints.length) {
+  if (!chatModels().length) {
+    if ($('#model-status').textContent && (posttrainModels.pending || posttrainModels.customError || ['loading', 'error'].includes(exportStatus))) {
+      log.replaceChildren(emptyState($('#model-status').textContent));
+      return;
+    }
     log.replaceChildren(emptyState('チェックポイントがありません', '事前学習が最初の評価間隔に達すると、ここで生成を試せます。', {
       commands: [CMD.data, CMD.tokenizer, CMD.pretrain],
-      actions: h('button', { type: 'button', class: 'btn btn-small', onclick: refreshCheckpoints }, icon('refresh'), '一覧を更新'),
+      actions: h('button', { type: 'button', class: 'btn btn-small', onclick: refreshModels }, icon('refresh'), '一覧を更新'),
     }));
     return;
   }
@@ -1481,7 +1585,11 @@ function setGenerating(active) {
   syncChatActions();
   $('#compare-mode').disabled = active;
   $('#compare-ckpt').disabled = active || !state.checkpoints.length;
-  $('#ckpt-select').disabled = active || !state.checkpoints.length;
+  $('#ckpt-select').disabled = active || !chatModels().length;
+  $('#chat-mode').disabled = active;
+  for (const input of $$('#sliders input')) input.disabled = active;
+  syncExportActions();
+  if (!active && state.modelsChanged) renderChatModels();
   $('#log').setAttribute('aria-busy', String(active));
 }
 
@@ -1491,11 +1599,20 @@ async function streamCard(item, settings, chat, compare, signal) {
   const status = $('#gen-meta');
   const { card, model, label, output, meta } = item;
   const hf = model.which === 'HF';
-  const body = { ...settings, run_id: model.run_id };
-  if (!hf) Object.assign(body, { which: model.which, chat });
+  const body = { ...settings };
+  let endpoint = '/api/generate/stream';
+  if (model.manifest) {
+    endpoint = '/api/export/generate/stream';
+    Object.assign(body, { export_name: model.manifest.export_name, side: item.side, chat });
+  } else {
+    body.run_id = model.run_id;
+    if (hf) endpoint = '/api/hf/generate/stream';
+    else Object.assign(body, { which: model.which, chat });
+  }
   card.dataset.busy = '';
   status.textContent = 'モデルを読み込み中';
-  if (compare) meta.textContent = status.textContent;
+  const update = (text) => { meta.textContent = compare ? text : `${label} ・ ${text}`; };
+  update(status.textContent);
   const begin = performance.now();
   let started = 0;
   let outcome = '';
@@ -1507,9 +1624,10 @@ async function streamCard(item, settings, chat, compare, signal) {
     return `${item.count} tokens / ${elapsed.toFixed(3)} s / ${fmtRate(item.count / elapsed)} tok/s`;
   };
   try {
-    const response = await request(hf ? '/api/hf/generate/stream' : '/api/generate/stream',
-      { body, signal });
+    const response = await request(endpoint, { body, signal });
     signal.throwIfAborted();
+    status.textContent = '生成中';
+    update('生成中');
     announce('生成を開始しました');
     await readEvents(response, (name, data) => {
       signal.throwIfAborted();
@@ -1527,24 +1645,28 @@ async function streamCard(item, settings, chat, compare, signal) {
         const seconds = (performance.now() - started) / 1000;
         const count = item.count;
         status.textContent = `${count} tokens${count > 1 && seconds > 0 ? ` / ${fmtRate((count - 1) / seconds)} tok/s` : ''}`;
-        if (compare) meta.textContent = stats();
+        update('生成中 · ' + stats());
         if (latest) renderTopK(latest);
       });
     });
     signal.throwIfAborted();
     if (!finished) throw new ApiError(-1, '生成の接続が途中で切れました');
-    outcome = item.count ? `${item.count} tokens` : '出力なし (最初のトークンで終了しました)';
+    outcome = item.count ? `完了 · ${stats()}` : settings.max_tokens === 0
+      ? '出力なし（最大トークン数 0）' : '出力なし（最初のトークンで終了）';
   } catch (error) {
     outcome = signal.aborted ? `中断しました (${item.count} tokens)` : '失敗';
-    if (compare) meta.textContent = outcome;
+    if (!signal.aborted && error.status === 409) outcome += ' · GPU は使用中です';
+    if (!signal.aborted && (!error.status || error.status === -1)) {
+      outcome += ' · 接続が切れました';
+      throw new ApiError(-1, '接続が切れました。もう一度生成してください。');
+    }
     throw error;
   } finally {
     cancelAnimationFrame(frame);
     if (latest && !signal.aborted) renderTopK(latest);
     delete card.dataset.busy;
-    if (!compare) meta.textContent = `${label} ・ ${outcome}`;
+    update(outcome);
   }
-  if (compare) meta.textContent = stats();
   return outcome;
 }
 
@@ -1554,11 +1676,7 @@ async function generate(event) {
   const errorBox = $('#chat-error');
   errorBox.replaceChildren();
   const ckpt = selectedCheckpoint();
-  if (!ckpt) {
-    errorBox.replaceChildren(notice({ title: 'チェックポイントがありません', text: '先に事前学習を実行し、一覧を更新してください。', commands: [CMD.pretrain] }));
-    refreshCheckpoints();
-    return;
-  }
+  if (!ckpt || $('#gen-send').disabled) return;
   const area = $('#prompt');
   const prompt = area.value.toWellFormed?.() ?? area.value;
   const chat = chatMode() === 'chat';
@@ -1575,6 +1693,8 @@ async function generate(event) {
   const generation = ++state.generationSeq;
   state.gen = controller;
   if (chat) area.value = '';
+  const draft = area.value;
+  const revision = state.draftRevision;
   setGenerating(true);
   renderTopK(null);
 
@@ -1583,14 +1703,17 @@ async function generate(event) {
   const grid = second ? h('div', { class: 'comparison' }) : turn;
   if (second) turn.append(grid);
   const cards = (second ? [ckpt, second] : [ckpt]).map((model, index) => {
-    const label = `${model.run_id} / ${model.which}`;
+    const side = second && !index ? 'fp32' : 'exported';
+    const m = model.manifest;
+    const label = m ? (side === 'fp32' ? sourceLabel(m) : exportLabel(m)) : `${model.run_id} / ${model.which}`;
     const output = document.createTextNode('');
     const meta = h('p', { class: 'turn-meta' }, second ? '待機中' : label);
     const card = second ? h('section', null, h('h3', null, index ? 'After · ' : 'Before · ', label)) : turn;
+    if (m && side === 'fp32' && !m.source_sha256) card.append(h('p', { class: 'hint' }, legacyHint));
     card.append(meta, h('p', { class: 'turn-text' }, chat || second ? null : prompt,
       h('span', { class: chat || second ? null : 'gen' }, output)));
     if (second) grid.append(card);
-    return { card, model, label, output, meta, count: 0 };
+    return { card, model, side, label, output, meta, count: 0 };
   });
   const log = $('#log');
   $('.empty', log)?.remove();
@@ -1605,19 +1728,27 @@ async function generate(event) {
       active = item;
       outcome = await streamCard(item, settings, chat, Boolean(second), controller.signal);
     }
-    store.set('slm-observed', ckptKey(ckpt));
+    if (generation !== state.generationSeq) return;
+    if (!ckpt.manifest) store.set('slm-observed', ckptKey(ckpt));
     if (second) outcome = '比較完了';
   } catch (error) {
     if (generation !== state.generationSeq) return;
     outcome = controller.signal.aborted ? `中断しました (${active.count} tokens)` : '失敗';
     if (second && active === cards[0]) cards[1].meta.textContent = '未実行';
+    const edited = revision !== state.draftRevision;
+    if (!edited && area.value === draft) area.value = prompt;
     if (!controller.signal.aborted) {
-      errorBox.replaceChildren(errorNotice(error));
-      if (active === cards[0] && !active.count && (!chat || !area.value)) {
-        turn.remove();
-        if (chat) area.value = prompt;
-        if (error.status === 422) area.focus();
+      const missingSource = error.status === 404 && error.message === 'Source checkpoint not found';
+      const changedSource = error.status === 422 && error.message === 'Source checkpoint changed, re-export the model';
+      if (ckpt.manifest && active.side === 'fp32' && (missingSource || changedSource)) {
+        errorBox.replaceChildren(notice({
+          title: missingSource ? '元のチェックポイントがありません' : '元のモデルを確認できません',
+          text: '元ファイルを確認し、変更があれば書き出し直してください。単体でも生成できます。',
+        }, { actions: h('button', { type: 'button', class: 'btn', onclick: () => launchExport(ckpt.manifest, false) }, 'チャットで試す') }));
+      } else {
+        errorBox.replaceChildren(errorNotice(error));
       }
+      if (error.status === 422 && !edited && currentTab() === 'chat') area.focus();
     }
   } finally {
     if (generation === state.generationSeq) {
@@ -1633,6 +1764,7 @@ async function generate(event) {
 function bindChat() {
   renderSliders();
   renderTopK(null);
+  $('#chat-refresh').addEventListener('click', refreshModels);
   $('#composer').addEventListener('submit', generate);
   $('#gen-stop').addEventListener('click', () => {
     state.gen?.abort();
@@ -1651,6 +1783,7 @@ function bindChat() {
     $('#prompt').focus(); // ボタンが非活性になるのでフォーカスを入力欄へ移す
     announce('履歴を消去しました');
   });
+  $('#prompt').addEventListener('input', () => { state.draftRevision++; });
   $('#prompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
       event.preventDefault();
@@ -1659,17 +1792,23 @@ function bindChat() {
   });
   $('#compare-mode').addEventListener('change', () => {
     const other = state.checkpoints.find((c) => c !== selectedCheckpoint());
-    if (other && comparisonModel() === selectedCheckpoint()) $('#compare-ckpt').value = ckptKey(other);
+    if (other && !selectedCheckpoint()?.manifest && comparisonModel() === selectedCheckpoint()) {
+      $('#compare-ckpt').dataset.chosen = $('#compare-ckpt').value = ckptKey(other);
+    }
     syncContextLimit();
   });
   for (const id of ['ckpt-select', 'compare-ckpt']) {
-    $('#' + id).addEventListener('change', syncContextLimit);
+    $('#' + id).addEventListener('change', (event) => {
+      event.target.dataset.chosen = event.target.value;
+      delete event.target.dataset.missing;
+      $('#chat-error').replaceChildren();
+      syncContextLimit();
+    });
   }
   for (const radio of $$('input[name="mode"]')) {
     radio.addEventListener('change', () => {
-      $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
       $('#chat-error').replaceChildren();
-      renderLogEmpty();
+      syncContextLimit();
     });
   }
 }
@@ -1997,27 +2136,69 @@ function bindBenchmark() {
   });
 }
 
+function launchExport(m, compare) {
+  if (state.gen || exportReason(m)) return;
+  $('#ckpt-select').dataset.chosen = ckptKey({ kind: 'export', manifest: m });
+  $('#compare-mode').checked = compare;
+  $('input[name="mode"][value="chat"]').checked = true;
+  $('#chat-error').replaceChildren();
+  renderChatModels();
+  selectTab('chat', true);
+  $('#prompt').focus();
+}
+
+function syncExportActions() {
+  for (const [i, row] of $$('#export-history .export-row').entries()) {
+    const reason = state.gen ? '生成中は起動できません。' : exportReason(exportsList[i].manifest);
+    $('.hint', row).textContent = reason;
+    for (const button of $$('button', row)) button.disabled = Boolean(reason);
+  }
+}
+
+function exportRow({ manifest: m }) {
+  const action = (label, compare) => h('button', {
+    type: 'button', class: 'btn', onclick: () => launchExport(m, compare),
+  }, label);
+  return h('div', { class: 'export-row' },
+    h('code', null, m.path), h('span', null, `${m.run_id} / ${m.which} / step ${fmtInt(m.step)}`),
+    h('code', null, `${exportFormats[m.format]} ${exportLabels[m.precision]} · ${fmtBytes(m.artifact_bytes)}`),
+    h('div', { class: 'export-actions' }, action('チャットで試す', false), action('FP32 と比較', true), h('span', { class: 'hint' })));
+}
+
 async function refreshExports() {
   const id = ++exportRequest;
   const history = $('#export-history');
   history.setAttribute('aria-busy', 'true');
-  history.textContent = '書き出し履歴を読み込み中…';
+  exportStatus = 'loading';
+  syncModelStatus();
+  if (!history.childElementCount) history.textContent = '書き出し履歴を読み込み中…';
   try {
     const items = await api('/api/exports');
     if (id !== exportRequest) return;
+    if (!Array.isArray(items)) throw new Error('Invalid export list');
+    exportStatus = items.length ? 'ready' : 'empty';
+    const key = JSON.stringify(items);
+    if (key === exportsKey && history.childElementCount) return;
+    exportsKey = key;
+    exportsList = items.map((manifest) => ({ kind: 'export', manifest, config: manifest.model }));
     benchmarkOptions(items);
     if (!items.length) {
       history.replaceChildren(emptyState('書き出し履歴はありません', '書き出したモデルはここに表示されます。'));
       return;
     }
-    history.replaceChildren(...items.map((m) => h('div', { class: 'export-row' },
-      h('code', null, m.path), h('span', null, `${m.run_id} / ${m.which} / step ${fmtInt(m.step)}`),
-      h('code', null, `${exportFormats[m.format]} ${exportLabels[m.precision]} · ${fmtBytes(m.artifact_bytes)}`))));
+    history.replaceChildren(...exportsList.map(exportRow));
+    syncExportActions();
   } catch {
-    if (id === exportRequest) $('#benchmark-hint').textContent = '比較対象を更新できません。「一覧を更新」で再試行してください。';
-    if (id === exportRequest) history.replaceChildren(notice({ title: '書き出し履歴を取得できません', text: '「一覧を更新」で再試行してください。' }));
+    if (id !== exportRequest) return;
+    exportsKey = null;
+    exportStatus = 'error';
+    $('#benchmark-hint').textContent = '比較対象を更新できません。「一覧を更新」で再試行してください。';
+    history.replaceChildren(notice({ title: '書き出し履歴を取得できません', text: '「一覧を更新」で再試行してください。' }));
   } finally {
-    if (id === exportRequest) history.setAttribute('aria-busy', 'false');
+    if (id === exportRequest) {
+      history.setAttribute('aria-busy', 'false');
+      renderChatModels();
+    }
   }
 }
 
@@ -2046,7 +2227,7 @@ function bindExport() {
   });
   reload.addEventListener('click', async () => {
     reload.disabled = true;
-    try { await Promise.all([refreshCheckpoints(), refreshExports()]); }
+    try { await refreshModels(); }
     finally { reload.disabled = false; }
   });
   form.addEventListener('submit', async (event) => {
@@ -2066,7 +2247,7 @@ function bindExport() {
       const result = await api('/api/export', { body });
       status.textContent = `${result.export_name} を書き出しました。`;
       $('#export-result').replaceChildren(exportSummary(result));
-      refreshExports();
+      refreshModels();
     } catch (error) {
       status.textContent = '';
       if (error.status === 409 && error.message.startsWith('export already exists:')) {
@@ -2603,10 +2784,10 @@ function init() {
   bindTabs();
   bindGlossary();
   bindGuide();
+  bindChat();
   const initial = location.hash.slice(1);
   selectTab(TABS.includes(initial) ? initial : 'training');
   bindTraining();
-  bindChat();
   bindTokenizer();
   bindInspector();
   bindExport();
@@ -2620,7 +2801,7 @@ function init() {
 
   loadEnv();
   refreshRuns();
-  if (!['guide', 'training'].includes(currentTab())) refreshCheckpoints();
+  if (currentTab() === 'tokenizer') refreshCheckpoints();
   if (state.job) {
     renderJob();
     pollJob();
@@ -2629,7 +2810,7 @@ function init() {
   setInterval(() => {
     if (!document.hidden && currentTab() === 'training' && state.job?.status !== 'running') refreshRuns();
   }, 8000);
-  addEventListener('focus', () => ['guide', 'training'].includes(currentTab()) ? refreshGuide() : refreshCheckpoints());
+  addEventListener('focus', () => ['guide', 'training'].includes(currentTab()) ? refreshGuide() : refreshModels());
 }
 
 /* ================= 可視化 ================= */
@@ -3379,8 +3560,8 @@ function openGuideTool(tool, question) {
       $('#prompt').focus();
     }
     if (tool === 'compare' && before && after) {
-      $('#ckpt-select').value = ckptKey(before);
-      $('#compare-ckpt').value = ckptKey(after);
+      $('#ckpt-select').dataset.chosen = $('#ckpt-select').value = ckptKey(before);
+      $('#compare-ckpt').dataset.chosen = $('#compare-ckpt').value = ckptKey(after);
     }
     $('#compare-mode').checked = tool === 'compare';
     $('#compare-mode').dispatchEvent(new Event('change'));

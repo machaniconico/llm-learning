@@ -233,3 +233,167 @@ def test_gguf_requires_bytelevel(trained, corpus):
     response = post()
     assert response.status_code == 422
     assert "ByteLevel" in response.json()["detail"]
+
+
+def bench(**kwargs):
+    return client.post(
+        "/api/export/benchmark",
+        json={"export_name": "a", "prompt": "a", "max_tokens": 1} | kwargs,
+    )
+
+
+def int8():
+    assert post(format="checkpoint", precision="int8").status_code == 201
+
+
+def test_benchmark_request(trained, monkeypatch):
+    from small_llm.config import ExportBenchmarkConfig
+
+    assert bench().status_code == 404
+    assert post(export_name="gg").status_code == 201
+    gg = bench(export_name="gg")
+    assert gg.status_code == 422 and "llama.cpp" in gg.json()["detail"]
+    assert post(export_name="hf", format="hf").status_code == 201
+    monkeypatch.setattr(
+        server, "hf_modules", lambda: pytest.fail("unexpected HF import")
+    )
+    int8()
+    for value in [0, 129, 1.5, "2", True]:
+        assert bench(max_tokens=value).status_code == 422
+    for change in [
+        {"prompt": ""},
+        {"prompt": "　 "},
+        {"chat": 1},
+        {"extra": True},
+        {"export_name": "../a"},
+    ]:
+        assert bench(**change).status_code == 422
+    cfg = ExportBenchmarkConfig(export_name="a", prompt=" a ")
+    assert cfg.prompt == " a " and cfg.max_tokens == 32 and not cfg.chat
+    assert (
+        ExportBenchmarkConfig(export_name="a", prompt="a", max_tokens=128).max_tokens
+        == 128
+    )
+    with server.gpu_slot():
+        response = bench()
+        assert response.status_code == 409 and response.json()["detail"] == "GPU busy"
+    assert bench(max_tokens=31).status_code == 422
+    assert bench().status_code == 200
+
+    def missing():
+        raise RuntimeError("HF dependencies missing")
+
+    monkeypatch.setattr(server, "hf_modules", missing)
+    assert bench(export_name="hf").status_code == 503
+    (EXPORTS / "hf/adapter_config.json").write_text("{}")
+    unexpected_file = bench(export_name="hf")
+    assert unexpected_file.status_code == 422
+    assert unexpected_file.json()["detail"] == "invalid export files or manifest"
+    assert bench().status_code == 200
+
+
+def test_benchmark_cli_and_retry(trained, monkeypatch):
+    from small_llm import benchmark
+
+    int8()
+    runner = CliRunner()
+    args = [
+        "benchmark-export",
+        "--export-name",
+        "a",
+        "--prompt",
+        "a",
+        "--max-tokens",
+        "1",
+        "--chat",
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["max_tokens"] == 1 and data["chat"]
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("inference failed")
+
+        patch.setattr(benchmark, "generate_ids", fail)
+        assert bench().status_code == 422
+        failed = runner.invoke(app, args)
+        assert failed.exit_code == 1 and "inference failed" in failed.stderr
+    response = bench(chat=True)
+    assert response.status_code == 200
+    for key in ("fp32", "exported"):
+        assert response.json()[key]["token_ids"] == data[key]["token_ids"]
+    assert response.json()["comparison"] == data["comparison"]
+    assert runner.invoke(app, args[:5] + ["--max-tokens", "0"]).exit_code == 2
+    trained.unlink()
+    assert bench().status_code == 404
+    assert runner.invoke(app, args).exit_code == 1
+
+
+def test_benchmark_tampering(trained):
+    int8()
+    folder = EXPORTS / "a"
+    manifest = folder / "manifest.json"
+    original = json.loads(manifest.read_text())
+    for change in [
+        {"files": ["../x"]},
+        {"path": "../x"},
+        {"export_name": "b"},
+        {"step": "1"},
+        {"source_weight_bytes": 1},
+        {"export_weight_bytes": 1},
+        {"artifact_bytes": 1},
+        {"tokenizer": "0" * 64},
+        {"model": original["model"] | {"context_len": 64}},
+    ]:
+        manifest.write_text(json.dumps(original | change))
+        assert bench().status_code == 422
+    manifest.write_text(json.dumps(original))
+    for path in (folder / "tokenizer.json", manifest, folder, trained):
+        other = Path("other")
+        path.rename(other)
+        path.symlink_to(other.absolute())
+        assert bench().status_code == 422
+        path.unlink()
+        other.rename(path)
+    state = read_state(trained)
+    save(trained, state | {"step": 2})
+    changed = bench()
+    assert changed.status_code == 422 and "re-export" in changed.json()["detail"]
+    save(trained, state | {"tokenizer": "wrong"})
+    assert bench().status_code == 422
+
+
+def test_benchmark_changed_source_at_same_step(trained):
+    int8()
+    assert bench().status_code == 200
+    state = read_state(trained)
+    state["model"]["norm.weight"][0] += 1
+    save(trained, state)
+    changed = bench()
+    assert changed.status_code == 422
+    assert "checkpoint SHA-256 mismatch" in changed.json()["detail"]
+
+
+def test_benchmark_limits(trained):
+    state = read_state(trained)
+    state["model_config"]["context_len"] = 130
+    save(trained, state)
+    int8()
+    response = client.post(
+        "/api/export/benchmark", json={"export_name": "a", "prompt": "a"}
+    )
+    assert response.status_code == 200
+    assert response.json()["max_tokens"] == 32 and not response.json()["chat"]
+    assert bench(max_tokens=128).status_code == 200
+    assert bench(max_tokens=128, chat=True).status_code == 422
+
+
+def test_benchmark_hf_config(trained):
+    pytest.importorskip("transformers")
+    assert post(format="hf", precision="f32").status_code == 201
+    assert bench().status_code == 200
+    path = EXPORTS / "a/config.json"
+    path.write_text(path.read_text().replace('"llama"', '"other"'))
+    assert bench().status_code == 422

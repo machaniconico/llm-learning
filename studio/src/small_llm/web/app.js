@@ -1888,6 +1888,93 @@ function exportSummary(m) {
     h('div', { class: 'export-summary' }, h('code', null, m.path), h('span', null, '実ファイル ', h('code', null, fmtBytes(m.artifact_bytes)))));
 }
 
+function benchmarkOptions(items) {
+  const select = $('#benchmark-name');
+  const previous = select.value;
+  const options = items.map((m) => h('option', { value: m.export_name, disabled: m.format === 'gguf' },
+    `${m.export_name} · ${exportFormats[m.format]} ${exportLabels[m.precision]}`,
+    m.format === 'gguf' ? '（llama.cpp が必要）' : ''));
+  select.replaceChildren(...options);
+  const available = options.filter((option) => !option.disabled);
+  select.value = available.find((option) => option.value === previous)?.value ?? available[0]?.value ?? '';
+  if (previous !== select.value) select.dispatchEvent(new Event('input', { bubbles: true }));
+  $('#benchmark-hint').textContent = available.length
+    ? '同じ入力から毎回、確率が最も高いトークンを選びます。Studio INT8 は読み込み時に FP32 に展開します。'
+    : 'Studio INT8 または Hugging Face 形式で書き出してください。GGUF の推論には llama.cpp が必要です。';
+  $('#benchmark-form fieldset').disabled = !select.value || $('#benchmark-form').getAttribute('aria-busy') === 'true';
+}
+
+function benchmarkResult(data) {
+  const { source, comparison: c } = data;
+  const metric = (label, value) => h('div', { class: 'export-summary' }, h('span', null, label), h('code', null, value));
+  const column = (title, row) => h('section', { class: 'stack' },
+    h('h4', null, title),
+    metric('読み込み', `${fmtFixed(row.load_ms, 2)} ms`),
+    metric('生成時間', `${fmtFixed(row.generate_ms, 2)} ms`),
+    metric('生成速度', row.tokens_per_second == null ? '未計測' : `${fmtFixed(row.tokens_per_second, 2)} tokens/s`),
+    metric('生成トークン数', fmtInt(row.generated_tokens)),
+    h('p', null, row.text || '（表示できる文字なし）'),
+    h('details', null, h('summary', null, 'トークン ID'), h('code', null, row.token_ids.join(', '))));
+  return h('div', { class: 'stack' },
+    h('code', null, `${source.run_id} / ${source.which} / step ${fmtInt(source.step)} → ${data.export_name}`),
+    h('div', { class: 'export-summary' },
+      h('strong', { class: 'export-size' }, `トークン一致率 ${fmtPercent(c.token_match_rate)}`),
+      h('span', null, c.exact_match ? '完全一致' : `最初の差分は ${fmtInt(c.first_diff_index)}（0 始まり）`)),
+    h('div', { class: 'export-summary' },
+      metric('重みのサイズ比（FP32 比）', fmtPercent(c.size_ratio)),
+      metric('重みのコサイン類似度', fmtFixed(c.cosine_similarity, 8))),
+    h('div', { class: 'benchmark-pair' }, column('元の FP32', data.fp32),
+      column(`${exportFormats[data.format]} ${exportLabels[data.precision]}`, data.exported)));
+}
+
+function bindBenchmark() {
+  const form = $('#benchmark-form');
+  const fields = $('fieldset', form);
+  const target = $('#benchmark-name');
+  const status = $('#benchmark-status');
+  const result = $('#benchmark-result');
+  const reset = () => {
+    clearFormErrors('benchmark');
+    status.textContent = '';
+    result.replaceChildren();
+  };
+  form.addEventListener('input', reset);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (fields.disabled || !target.value) return;
+    reset();
+    const prompt = $('#f-bench-prompt').value;
+    const max_tokens = $('#f-bench-limit').valueAsNumber;
+    const errors = {};
+    if (!prompt.trim()) errors['bench-prompt'] = 'プロンプトを入力してください。';
+    if (!Number.isInteger(max_tokens) || max_tokens < 1 || max_tokens > 128) errors['bench-limit'] = '1〜128 の整数を入力してください。';
+    if (Object.keys(errors).length) return showFieldErrors(errors);
+    const body = { export_name: target.value, prompt, max_tokens, chat: $('#benchmark-chat').checked };
+    const origin = document.activeElement;
+    fields.disabled = true;
+    form.setAttribute('aria-busy', 'true');
+    status.textContent = 'CPU で元の FP32 と書き出したモデルを比較中…';
+    try {
+      const data = await api('/api/export/benchmark', { body });
+      if (body.export_name !== target.value) return;
+      result.replaceChildren(benchmarkResult(data));
+      status.textContent = '比較が完了しました。';
+    } catch (error) {
+      if (body.export_name !== target.value) return;
+      status.textContent = '';
+      $('#benchmark-error').replaceChildren(/re-export|mismatch/.test(error.message)
+        ? notice({ title: '書き出し時のモデルと一致しません', text: '元のチェックポイントを確認し、新しい出力名で書き出し直してください。' })
+        : errorNotice(error));
+    } finally {
+      form.setAttribute('aria-busy', 'false');
+      fields.disabled = !target.value;
+      if (form.contains(origin) && document.activeElement === document.body && currentTab() === 'inspector') {
+        origin.focus({ preventScroll: true });
+      }
+    }
+  });
+}
+
 async function refreshExports() {
   const id = ++exportRequest;
   const history = $('#export-history');
@@ -1896,6 +1983,7 @@ async function refreshExports() {
   try {
     const items = await api('/api/exports');
     if (id !== exportRequest) return;
+    benchmarkOptions(items);
     if (!items.length) {
       history.replaceChildren(emptyState('書き出し履歴はありません', '書き出したモデルはここに表示されます。'));
       return;
@@ -1904,6 +1992,7 @@ async function refreshExports() {
       h('code', null, m.path), h('span', null, `${m.run_id} / ${m.which} / step ${fmtInt(m.step)}`),
       h('code', null, `${exportFormats[m.format]} ${exportLabels[m.precision]} · ${fmtBytes(m.artifact_bytes)}`))));
   } catch {
+    if (id === exportRequest) $('#benchmark-hint').textContent = '比較対象を更新できません。「一覧を更新」で再試行してください。';
     if (id === exportRequest) history.replaceChildren(notice({ title: '書き出し履歴を取得できません', text: '「一覧を更新」で再試行してください。' }));
   } finally {
     if (id === exportRequest) history.setAttribute('aria-busy', 'false');
@@ -1911,6 +2000,7 @@ async function refreshExports() {
 }
 
 function bindExport() {
+  bindBenchmark();
   const form = $('#export-form');
   const name = $('#f-export_name');
   const status = $('#export-status');

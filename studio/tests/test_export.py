@@ -1,3 +1,4 @@
+import hashlib
 import json
 import struct
 from pathlib import Path
@@ -6,7 +7,9 @@ import numpy as np
 import pytest
 import torch
 
+from small_llm import benchmark
 from small_llm.config import (
+    ExportBenchmarkConfig,
     ExportConfig,
     LoRAConfig,
     ModelConfig,
@@ -168,6 +171,13 @@ def test_gguf(corpus, tied, precision):
             )
 
 
+def test_list_gguf_with_modelfile(corpus):
+    source()
+    path, manifest = convert("gguf", "f16")
+    (path / "Modelfile").write_text("FROM ./model.gguf\n")
+    assert list_exports() == [manifest]
+
+
 def test_width(corpus):
     source(width=24)
     with pytest.raises(ValueError, match="32"):
@@ -280,3 +290,93 @@ def test_q8_stored_scale_metrics(corpus, tiny):
     scale, value = struct.unpack_from("<eb", data["token_embd.weight"][2])
     assert manifest["max_abs_diff"] == abs(float(np.float32(tiny)) - scale * value)
     assert manifest["cosine_similarity"] == (0.0 if tiny == 1e-10 else 1.0)
+
+
+@pytest.mark.parametrize("precision", ["int8", "f32", "f16", "bf16"])
+def test_benchmark_offline(corpus, precision, monkeypatch):
+    if precision != "int8":
+        pytest.importorskip("transformers")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    source()
+    _, m = convert("checkpoint" if precision == "int8" else "hf", precision)
+    TOKENIZER.unlink()
+    cfg = ExportBenchmarkConfig(
+        export_name="result", prompt=" 東京 ", chat=True, max_tokens=4
+    )
+    result = benchmark.benchmark_export(cfg)
+    assert result["source"] == {"run_id": "base", "which": "best", "step": 17}
+    assert result["device"] == "cpu" and result["chat"]
+    for side in ("fp32", "exported"):
+        row = result[side]
+        assert 1 <= row["generated_tokens"] == len(row["token_ids"]) <= 4
+        assert row["load_ms"] >= 0 and row["generate_ms"] > 0
+        assert (
+            row["tokens_per_second"]
+            == row["generated_tokens"] * 1000 / row["generate_ms"]
+        )
+    comparison = result["comparison"]
+    assert (
+        comparison["size_ratio"] == m["export_weight_bytes"] / m["source_weight_bytes"]
+    )
+    assert comparison["cosine_similarity"] == m["cosine_similarity"]
+    if precision == "f32":
+        assert comparison["exact_match"] and comparison["first_diff_index"] is None
+        assert comparison["token_match_rate"] == 1
+
+
+def test_benchmark_rejects_changed_source_at_same_step(corpus):
+    source()
+    path, manifest = convert("checkpoint", "int8")
+    original = checkpoint("base", "best")
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    state = torch.load(original, weights_only=True)
+    state["model"]["norm.weight"][0] += 1
+    torch.save(state, original)
+    cfg = ExportBenchmarkConfig(export_name="result", prompt="Hello", max_tokens=1)
+    with pytest.raises(ValueError, match="checkpoint SHA-256 mismatch"):
+        benchmark.benchmark_export(cfg)
+    assert manifest["source_sha256"] == digest
+
+    del manifest["source_sha256"]
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    assert list_exports() == [manifest | {"source_sha256": None}]
+    assert benchmark.benchmark_export(cfg)["source"]["step"] == manifest["step"]
+
+
+@pytest.mark.parametrize("chat", [True, False])
+def test_benchmark_context_and_eos(corpus, chat, monkeypatch):
+    from small_llm.tokenizer import EOS
+
+    tok, _ = source()
+    convert("checkpoint", "int8")
+    prompt = " Hello "
+    ids = benchmark.prompt_ids(tok, prompt, chat)
+    cfg = ExportBenchmarkConfig(
+        export_name="result", prompt=prompt, chat=chat, max_tokens=64 - len(ids)
+    )
+    with pytest.raises(ValueError, match="context_len"):
+        benchmark.benchmark_export(
+            cfg.model_copy(update={"max_tokens": cfg.max_tokens + 1})
+        )
+    monkeypatch.setattr(benchmark, "perf_counter", lambda: 1)
+    seen = []
+
+    def predict_eos(model, inputs, cache):
+        seen.append(inputs[0].tolist())
+        logits = torch.zeros(1, 1, model.config.vocab_size)
+        logits[0, 0, EOS] = 1
+        return logits
+
+    monkeypatch.setattr(Transformer, "forward", predict_eos)
+    result = benchmark.benchmark_export(cfg)
+    assert result["fp32"]["text"] == "" and result["fp32"]["token_ids"] == [EOS]
+    assert result["fp32"]["tokens_per_second"] is None
+    assert seen == [ids, ids]
+    assert result["exported"]["token_ids"] == [EOS]
+    assert result["comparison"]["exact_match"]
+    m = benchmark.read_export("result")
+    shorter = benchmark._compare([3], [3, EOS], m)
+    assert shorter["first_diff_index"] == 1
+    assert shorter["token_match_rate"] == 0.5
+    assert not shorter["exact_match"]
+    assert benchmark._compare([EOS], [3, EOS], m)["first_diff_index"] == 0

@@ -90,10 +90,21 @@ def read_state(path: Path) -> State:
 
 
 def load_model(
-    path: Path, tok: Tokenizer, device: str, expected: ModelConfig | None = None
+    path: Path,
+    tok: Tokenizer,
+    device: str,
+    expected: ModelConfig | None = None,
+    *,
+    expected_step: int | None = None,
 ) -> Transformer:
     state = read_state(path)
-    c = ModelConfig.model_validate(state["model_config"])
+    if expected_step is not None and (
+        type(state["step"]) is not int or state["step"] != expected_step
+    ):
+        raise ValueError("checkpoint step changed, re-export the model")
+    c = ModelConfig.model_validate(
+        state["model_config"], strict=expected_step is not None
+    )
     if (
         (expected and c != expected)
         or c.vocab_size != tok.get_vocab_size()

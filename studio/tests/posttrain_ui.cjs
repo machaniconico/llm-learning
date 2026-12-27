@@ -677,6 +677,9 @@ async function checkExport(browser) {
   const history = [];
   const requests = [];
   let mode = 'busy';
+  let finishBenchmark;
+  let measuring = new Promise((resolve) => { finishBenchmark = resolve; });
+  const comparisons = [];
   let release;
   const pending = new Promise((resolve) => { release = resolve; });
   await page.route('**/*', async (route) => {
@@ -687,6 +690,19 @@ async function checkExport(browser) {
       return route.fulfill({ path: path.join(__dirname, '../src/small_llm/web', url.pathname === '/' ? 'index.html' : url.pathname) });
     }
     if (url.pathname === '/api/exports' && mode === 'failure') return route.fulfill({ status: 500, json: {} });
+    if (url.pathname === '/api/export/benchmark') {
+      const body = request.postDataJSON();
+      comparisons.push(body);
+      if (mode === 'busy') return route.fulfill({ status: 409, json: { detail: 'GPU busy' } });
+      const status = await measuring;
+      if (status >= 400) return route.fulfill({ status, json: { detail: 'benchmark failed' } });
+      const row = { load_ms: 12, generate_ms: 32, tokens_per_second: 125, generated_tokens: 4,
+        text: '<img src=x>' + 'x'.repeat(500), token_ids: [42, 13, 57, 2] };
+      return route.fulfill({ json: { ...body, format: 'checkpoint', precision: 'int8',
+        source: { run_id: 'base', which: 'best', step: 12 }, fp32: row,
+        exported: { ...row, token_ids: [42, 2], generated_tokens: 2, tokens_per_second: null },
+        comparison: { exact_match: false, token_match_rate: 0.25, first_diff_index: 1, size_ratio: 0.27, cosine_similarity: 0.99998 } } });
+    }
     if (url.pathname === '/api/export') {
       const body = request.postDataJSON();
       requests.push(body);
@@ -711,6 +727,7 @@ async function checkExport(browser) {
   await page.goto('http://studio.test/#inspector');
   await page.locator('#export-source .empty').waitFor();
   await page.locator('#export-history .empty').waitFor();
+  assert(await page.isDisabled('#benchmark-submit'));
   await fits();
   mode = 'failure';
   checkpoints.push({ run_id: 'x'.repeat(80), which: 'latest', step: 10 }, { run_id: 'base', which: 'best', step: 12 });
@@ -764,8 +781,86 @@ async function checkExport(browser) {
   await fits();
   await page.click('#theme-toggle');
   await fits();
+  const compare = page.locator('#benchmark-submit');
+  const target = page.locator('#benchmark-name');
+  const prompt = page.locator('#f-bench-prompt');
+  const limit = page.locator('#f-bench-limit');
+  const output = page.locator('#benchmark-result');
+  history.unshift({ ...history[0], export_name: 'other', format: 'hf', precision: 'bf16' },
+    { ...history[0], export_name: 'gg', format: 'gguf', precision: 'f16' });
+  await page.click('#export-refresh');
+  await page.locator('#benchmark-name option[value=gg]:disabled').waitFor({ state: 'attached' });
+  assert.match(await target.textContent(), /llama.cpp/);
+  assert.equal(await target.inputValue(), 'a'.repeat(80));
+  assert.match(await page.textContent('#benchmark-hint'), /INT8.*FP32/);
+  assert.equal(await limit.inputValue(), '32');
+  await prompt.fill('　');
+  await compare.click();
+  assert.equal(await prompt.getAttribute('aria-invalid'), 'true');
+  assert(await prompt.evaluate((el) => el === document.activeElement));
+  await prompt.fill(' Hello ');
+  await limit.fill('129');
+  await compare.click();
+  assert.equal(await limit.getAttribute('aria-invalid'), 'true');
+  assert.equal(comparisons.length, 0);
+  await limit.fill('4');
+  await page.check('#benchmark-chat');
+  mode = 'busy';
+  await compare.click();
+  await page.locator('#benchmark-error[role=alert]').getByText(/GPU は使用中/).waitFor();
+  assert.equal(await prompt.inputValue(), ' Hello ');
+  mode = 'success';
+  await compare.click();
+  await page.waitForSelector('#benchmark-form[aria-busy=true]');
+  assert(await compare.isDisabled() && await prompt.isDisabled());
+  assert.match(await page.textContent('#benchmark-status'), /比較中/);
+  await page.locator('#benchmark-form').evaluate((form) => form.requestSubmit());
+  finishBenchmark(200);
+  await output.locator('summary').first().waitFor();
+  assert.equal(comparisons.length, 2);
+  assert.deepEqual(comparisons.at(-1), { export_name: 'a'.repeat(80), prompt: ' Hello ', chat: true, max_tokens: 4 });
+  assert.equal(await page.getAttribute('#benchmark-form', 'aria-busy'), 'false');
+  assert(await compare.isEnabled());
+  assert.equal(await output.locator('img').count(), 0);
+  for (const text of ['25.0%', '差分は 1', '27.0%', '0.99998000', '125.00 tokens/s', '未計測', '<img src=x>']) {
+    assert((await output.textContent()).includes(text), text);
+  }
+  const summary = output.locator('summary').first();
+  await summary.focus();
+  await summary.press('Enter');
+  assert(await output.getByText('42, 13, 57, 2').isVisible());
+  for (const control of [compare, target, prompt, limit, summary, page.locator('#benchmark-form .check')]) {
+    const box = await control.boundingBox();
+    assert(box.width >= 44 && box.height >= 44);
+  }
+  await fits();
+  await page.click('#theme-toggle');
+  await fits();
   await page.setViewportSize({ width: 1280, height: 900 });
   await fits();
+  // Refresh the list while the old target's comparison is still in flight.
+  for (const status of [200, 500]) {
+    const selected = await target.inputValue();
+    const index = history.findIndex((item) => item.export_name === selected);
+    assert(index >= 0);
+    measuring = new Promise((resolve) => { finishBenchmark = resolve; });
+    const sent = page.waitForRequest('**/api/export/benchmark');
+    await compare.click();
+    assert.equal((await sent).postDataJSON().export_name, selected);
+    const [removed] = history.splice(index, 1);
+    await page.click('#export-refresh');
+    await page.locator(`#benchmark-name option[value="${selected}"]`).waitFor({ state: 'detached' });
+    assert.equal(await target.inputValue(), history.find((item) => item.format !== 'gguf').export_name);
+    assert.equal(await page.getAttribute('#benchmark-form', 'aria-busy'), 'true');
+    finishBenchmark(status);
+    await page.waitForSelector('#benchmark-form[aria-busy=false]');
+    assert.equal(await output.innerHTML(), '');
+    assert.equal(await page.innerHTML('#benchmark-error'), '');
+    for (const control of [compare, target, prompt, limit, page.locator('#benchmark-chat')]) {
+      assert(await control.isEnabled());
+    }
+    history.push(removed);
+  }
   assert.deepEqual(errors, []);
   await page.close();
 }

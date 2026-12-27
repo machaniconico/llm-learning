@@ -1118,3 +1118,25 @@ th:first-child, td:first-child { text-align: left; }
   .kit-step { grid-template-columns: minmax(0, 1fr); }
   #kit-data code { display: block; }
 }
+
+#benchmark-form fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.4fr);
+  gap: 12px;
+}
+.benchmark-wide { grid-column: 1 / -1; }
+#benchmark-form textarea, #benchmark-result summary, #benchmark-form .check { min-height: 44px; }
+#benchmark-form .check input { min-width: 18px; min-height: 18px; }
+#benchmark-form textarea:disabled { opacity: 0.55; }
+#benchmark-hint { margin: 0; }
+.benchmark-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.benchmark-pair section { padding: 12px; background: var(--sunken); border-radius: var(--radius-sm); }
+.benchmark-pair h4 { margin: 0; font-size: 0.95rem; }
+.benchmark-pair p { margin: 0; white-space: pre-wrap; line-height: 1.75; }
+.benchmark-pair summary { padding-block: 11px; color: var(--fg); }
+.benchmark-pair summary:hover { color: var(--accent); }
+.benchmark-pair code { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  #benchmark-form fieldset, .benchmark-pair { grid-template-columns: minmax(0, 1fr); }
+  #benchmark-form textarea { font-size: 1rem; }
+}

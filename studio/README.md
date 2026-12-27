@@ -183,3 +183,16 @@ folder = Path("exports/story-int8")
 tok = load_tokenizer(folder / "tokenizer.json")
 model = load_int8_checkpoint(folder / "model.int8.pt", tok, "cpu")
 ```
+
+### 推論ベンチマーク・FP32 比較
+
+Model Inspector の「量子化・エクスポート」で比較対象を選び、プロンプトと最大トークン数を入力して「CPU で比較する」を押します。生成文の下でトークン ID を展開できます。元の latest / best が更新されたら、新しい出力名で書き出し直してください。
+
+```bash
+uv run llm benchmark-export --export-name story-int8 --prompt "Hello" --max-tokens 32
+uv run --extra hf llm benchmark-export --export-name story-hf --prompt "こんにちは" --chat
+```
+
+`POST /api/export/benchmark` に `{"export_name":"story-int8","prompt":"Hello","max_tokens":32,"chat":false}` を送ると、CLI と同じ JSON が返ります。`max_tokens` は 1〜128（既定 32）、`chat` は既定で無効です。入力と生成上限の合計をモデルのコンテキスト長以内にしてください。
+
+元の FP32 と書き出したモデルを CPU で順に読み込み、同じ入力で greedy 生成します。読み込み時間、生成速度、EOS を含む生成 ID の一致率と、書き出し時の重みのサイズ比・コサイン類似度を確認できます。INT8 は FP32 に展開します。HF はサーバー起動時にも `--extra hf` が必要です。GGUF は llama.cpp で実行してください。

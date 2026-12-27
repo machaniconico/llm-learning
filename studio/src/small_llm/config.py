@@ -205,3 +205,10 @@ class ExportConfig(Settings):
                 f"unsupported precision for {self.format}: {self.precision}"
             )
         return self
+
+
+class ExportBenchmarkConfig(Settings):
+    export_name: RunID
+    prompt: str = Field(pattern=r"\S")
+    max_tokens: int = Field(default=32, strict=True, ge=1, le=128)
+    chat: bool = Field(default=False, strict=True)

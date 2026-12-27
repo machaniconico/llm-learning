@@ -45,7 +45,7 @@ def sample(
 
 
 def generate_ids(
-    model: Transformer, prompt: list[int], cfg: GenerateConfig
+    model: Transformer, prompt: list[int], cfg: GenerateConfig, *, greedy: bool = False
 ) -> Generator[tuple[int, list[dict]], None, None]:
     """Yield raw samples including the terminating EOS for policy scoring."""
     device = model.embed.weight.device
@@ -62,7 +62,10 @@ def generate_ids(
             torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"),
         ):
             ids = torch.tensor([history if not cache else history[-1:]], device=device)
-            token, top = sample(model(ids, cache)[0, -1], history, cfg)
+            logits = model(ids, cache)[0, -1]
+            token, top = (
+                (int(logits.argmax()), []) if greedy else sample(logits, history, cfg)
+            )
         yield token, top
         if token == EOS:
             break

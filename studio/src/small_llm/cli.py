@@ -9,9 +9,11 @@ import uvicorn
 from rich import print_json
 
 from . import kit
+from .benchmark import benchmark_export
 from .config import (
     DATA,
     DPOConfig,
+    ExportBenchmarkConfig,
     ExportConfig,
     ExportFormat,
     ExportPrecision,
@@ -309,6 +311,24 @@ def export_command(
         raise typer.BadParameter(str(exc)) from exc
     try:
         typer.echo(json.dumps(export_model(cfg)))
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command("benchmark-export")
+def benchmark_export_command(
+    export_name: Annotated[str, typer.Option()],
+    prompt: Annotated[str, typer.Option()],
+    max_tokens: int = 32,
+    chat: bool = False,
+) -> None:
+    try:
+        cfg = ExportBenchmarkConfig(**locals())
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    try:
+        typer.echo(json.dumps(benchmark_export(cfg), ensure_ascii=False))
     except (ValueError, RuntimeError, OSError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc

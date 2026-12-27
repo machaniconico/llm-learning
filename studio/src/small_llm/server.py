@@ -16,11 +16,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from . import kit, paths
+from .benchmark import benchmark_export
 from .config import (
     DATA,
     RUNS,
     DataPrepareConfig,
     DPOConfig,
+    ExportBenchmarkConfig,
     ExportConfig,
     GenerateConfig,
     GRPOConfig,
@@ -114,9 +116,9 @@ def check_tree(path: Path, root: Path) -> None:
             confined(entry, root)
 
 
-def require_hf() -> None:
+def require_hf() -> tuple:
     try:
-        hf_modules()
+        return hf_modules()
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
 
@@ -171,6 +173,12 @@ def exports() -> list[dict]:
         raise HTTPException(422, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(500, "cannot read exports") from exc
+
+
+@app.post("/api/export/benchmark")
+def benchmark(body: ExportBenchmarkConfig) -> dict:
+    with gpu_slot():
+        return benchmark_export(body, require_hf=require_hf)
 
 
 @app.post("/api/export", status_code=201)

@@ -19,8 +19,9 @@ from torch import Tensor
 
 from .config import EXPORTS, ExportConfig, GenerateConfig, ModelConfig
 from .model import Transformer
+from .paths import confined
 from .tokenizer import BOS, EOS, PAD, SPECIAL, TOKENIZER, fingerprint, load_tokenizer
-from .train_pretrain import checkpoint, read_state
+from .train_pretrain import checkpoint, file_id, read_state
 
 Weights = dict[str, Tensor]
 
@@ -46,6 +47,7 @@ class Manifest(ExportConfig):
     files: list[str]
     tokenizer: str = Field(pattern="^[0-9a-f]{64}$")
     model: ModelConfig
+    source_sha256: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     source_weight_bytes: PositiveInt
     export_weight_bytes: PositiveInt
     artifact_bytes: PositiveInt
@@ -125,8 +127,8 @@ def _tensor(
     return x.detach()
 
 
-def _snapshot(cfg: ExportConfig) -> tuple[ModelConfig, Tokenizer, int, Weights]:
-    state = read_state(_safe(checkpoint(cfg.run_id, cfg.which)))
+def _snapshot(path: Path) -> tuple[ModelConfig, Tokenizer, int, Weights]:
+    state = read_state(path)
     try:
         tok = load_tokenizer(_safe(TOKENIZER))
     except OSError:
@@ -271,12 +273,11 @@ def _json(path: Path, data: dict) -> None:
     )
 
 
-def _hf(
-    path: Path, c: ModelConfig, w: Weights, precision: str, metrics: Metrics
-) -> None:
-    _json(
-        path / "config.json",
-        dict(
+def hf_configs(c: ModelConfig, w: Weights, precision: str) -> dict:
+    gen = GenerateConfig().model_dump()
+    gen["max_new_tokens"] = gen.pop("max_tokens")
+    return {
+        "config.json": dict(
             model_type="llama",
             architectures=["LlamaForCausalLM"],
             vocab_size=c.vocab_size,
@@ -296,10 +297,7 @@ def _hf(
             rope_parameters={"rope_type": "default", "rope_theta": c.rope_theta},
             **TOKEN_IDS,
         ),
-    )
-    _json(
-        path / "tokenizer_config.json",
-        {
+        "tokenizer_config.json": {
             "tokenizer_class": "TokenizersBackend",
             "pad_token": SPECIAL[PAD],
             "bos_token": SPECIAL[BOS],
@@ -308,10 +306,15 @@ def _hf(
             "model_max_length": c.context_len,
             "clean_up_tokenization_spaces": False,
         },
-    )
-    gen = GenerateConfig().model_dump()
-    gen["max_new_tokens"] = gen.pop("max_tokens")
-    _json(path / "generation_config.json", dict(do_sample=True, **gen, **TOKEN_IDS))
+        "generation_config.json": dict(do_sample=True, **gen, **TOKEN_IDS),
+    }
+
+
+def _hf(
+    path: Path, c: ModelConfig, w: Weights, precision: str, metrics: Metrics
+) -> None:
+    for name, data in hf_configs(c, w, precision).items():
+        _json(path / name, data)
     header = {"__metadata__": {"format": "pt"}}
     offset = 0
     tensors = list(_mapped(c, w, False))
@@ -505,7 +508,9 @@ def _destination(cfg: ExportConfig) -> Path:
 @torch.no_grad()
 def export_model(cfg: ExportConfig) -> dict:
     dest = _destination(cfg)
-    c, tok, step, w = _snapshot(cfg)
+    source = _safe(checkpoint(cfg.run_id, cfg.which))
+    source_sha256 = file_id(source)
+    c, tok, step, w = _snapshot(source)
     if _safe(EXPORTS).exists() and not EXPORTS.is_dir():
         raise ValueError("expected exports directory")
     EXPORTS.mkdir(exist_ok=True)
@@ -529,6 +534,7 @@ def export_model(cfg: ExportConfig) -> dict:
             model=c,
             tokenizer=fingerprint(tok),
             files=files,
+            source_sha256=source_sha256,
             source_weight_bytes=sum(x.nbytes for x in w.values()),
             export_weight_bytes=metrics.size,
             artifact_bytes=sum((tmp / n).stat().st_size for n in files),
@@ -551,27 +557,39 @@ def export_model(cfg: ExportConfig) -> dict:
             shutil.rmtree(tmp)
 
 
+def read_export(name: str, *, strict_files: bool = False) -> Manifest:
+    path = _safe(EXPORTS / name)
+    confined(path, EXPORTS)
+    if not path.exists():
+        raise FileNotFoundError(path)
+    file = _safe(path / "manifest.json")
+    if not file.is_file():
+        raise ValueError("missing export manifest")
+    m = Manifest.model_validate_json(file.read_bytes(), strict=True)
+    if (
+        name != m.export_name
+        or m.path != str(path)
+        or m.files != FILES[m.format]
+        or (
+            strict_files
+            and {p.name for p in path.iterdir()} != {"manifest.json", *m.files}
+        )
+        or not all(_safe(path / n).is_file() for n in m.files)
+        or sum((path / n).stat().st_size for n in m.files) != m.artifact_bytes
+    ):
+        raise ValueError("invalid export files or manifest")
+    return m
+
+
 def list_exports() -> list[dict]:
     if not _safe(EXPORTS).exists():
         return []
     items = []
     for path in EXPORTS.iterdir():
+        if path.name.startswith("."):
+            continue
         try:
-            if path.name.startswith(".") or path.is_symlink() or not path.is_dir():
-                continue
-            file = _safe(path / "manifest.json")
-            if not file.is_file():
-                continue
-            m = Manifest.model_validate_json(file.read_bytes(), strict=True)
-            if (
-                path.name != m.export_name
-                or m.path != str(path)
-                or m.files != FILES[m.format]
-                or not all(_safe(path / n).is_file() for n in m.files)
-                or sum((path / n).stat().st_size for n in m.files) != m.artifact_bytes
-            ):
-                continue
-            items.append(m.model_dump())
+            items.append(read_export(path.name, strict_files=False).model_dump())
         except (OSError, ValueError):
             continue
     return sorted(items, key=lambda m: m["created_at"], reverse=True)

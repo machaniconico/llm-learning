@@ -13,6 +13,9 @@ coverage/
 
 # Local & Agent artifacts
 .omc/
+.goal-loop/
+/LLM Learning.desktop
+/LLM Learning.lnk
 .env
 .env.*
 !.env.example

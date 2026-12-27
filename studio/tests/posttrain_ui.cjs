@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium, expect } = require('@playwright/test');
 
@@ -1448,8 +1449,8 @@ async function checkExport(browser) {
     assert.equal(await page.getAttribute('#benchmark-form', 'aria-busy'), 'true');
     finishBenchmark(status);
     await page.waitForSelector('#benchmark-form[aria-busy=false]');
-    assert.equal(await output.innerHTML(), '');
-    assert.equal(await page.innerHTML('#benchmark-error'), '');
+    assert.equal(await output.evaluate((el) => el.childNodes.length), 0);
+    assert.equal(await page.locator('#benchmark-error').evaluate((el) => el.childNodes.length), 0);
     for (const control of [compare, target, prompt, limit, page.locator('#benchmark-chat')]) {
       assert(await control.isEnabled());
     }
@@ -2000,7 +2001,9 @@ async function checkExportChat(browser) {
 }
 
 async function checkEvaluation(browser) {
-  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
+  const page = await context.newPage();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost' });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', (err) => errors.push(err.message));
@@ -2013,7 +2016,7 @@ async function checkEvaluation(browser) {
   let available = [], exports = [], failure, release;
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
-    if (url.host !== 'studio.test') return route.abort();
+    if (url.host !== 'localhost') return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.fulfill({
       path: path.join(__dirname, '../src/small_llm/web', url.pathname === '/' ? 'index.html' : url.pathname),
     });
@@ -2045,7 +2048,7 @@ async function checkEvaluation(browser) {
       },
     } });
   });
-  await page.goto('http://studio.test/#inspector');
+  await page.goto('http://localhost/#inspector');
   const select = page.locator('#eval-model');
   const submit = page.locator('#eval-submit');
   const clear = page.locator('#eval-clear');
@@ -2100,13 +2103,28 @@ async function checkEvaluation(browser) {
   await submit.click();
   await expect(rows).toHaveCount(6);
   await expect(page.locator('#eval-error')).toBeEmpty();
+  const records = () => page.evaluate(() => Object.keys(localStorage)
+    .filter((key) => key.startsWith('small_llm_eval_item_v1:'))
+    .map((key) => JSON.parse(localStorage.getItem(key)))
+    .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id)));
+  const saved = async () => (await records()).map(({ entry }) => entry);
+  assert.equal(await page.evaluate(() => localStorage.getItem('small_llm_eval_history_v1')), null);
+  assert.equal((await saved()).length, 6);
+  assert((await saved()).every(({ recorded_at }) => new Date(recorded_at).toISOString() === recorded_at));
   for (const width of [375, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     for (const theme of ['light', 'dark']) {
       if (await page.locator('html').getAttribute('data-theme') !== theme) await page.click('#theme-toggle');
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       const region = page.locator('#eval-results');
+      const titleBox = await region.getByRole('heading', { name: /^評価結果の比較/ }).boundingBox();
+      const toolbarBox = await region.getByRole('group', { name: '評価結果のエクスポート' }).boundingBox();
+      assert(titleBox.y + titleBox.height <= toolbarBox.y);
       await region.focus();
+      await page.keyboard.press('Tab');
+      await expect(page.locator('#eval-copy')).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(page.locator('#eval-download')).toBeFocused();
       await page.keyboard.press('Tab');
       await expect(rows.first().locator('button')).toBeFocused();
       await page.keyboard.press('Enter');
@@ -2143,7 +2161,27 @@ async function checkEvaluation(browser) {
       await expect(preview).toContainText('#6 ' + exported.export_name);
       await expect(hashes.first()).toBeHidden();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      if (width === 375) assert(await region.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      if (width === 375) {
+        assert(await region.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        const name = rows.nth(4).locator('.eval-model-name');
+        await expect(name).toHaveAttribute('title', /^#5 a{80}/);
+        await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+        await expect(name).toHaveCSS('white-space', 'nowrap');
+        assert(await name.evaluate((el) => el.scrollWidth > el.clientWidth));
+        for (const index of [4, 5]) {
+          const row = rows.nth(index);
+          await expect(row.locator('small').first()).toContainText(' · ');
+        }
+        const edges = await rows.evaluateAll((items) => items.map((row) => {
+          const right = (selector) => row.querySelector(selector).getBoundingClientRect().right;
+          return { title: right('.eval-model-name'), button: right('button') };
+        }));
+        edges.forEach(({ title, button }, i) => {
+          assert(Math.abs(title - button) <= 1,
+            `${theme} #${i + 1}: title ${title}, button ${button}`);
+        });
+        await region.screenshot({ path: `/tmp/slm-eval-r7-${theme}.png` });
+      }
       assert(await page.locator('#eval-panel :is(button, input, select, summary)').evaluateAll((els) =>
         els.every((el) => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
     }
@@ -2154,10 +2192,206 @@ async function checkEvaluation(browser) {
   await expect(submit).toBeDisabled();
   await select.selectOption('sft/latest');
   await expect(submit).toBeEnabled();
+  await page.reload();
+  await expect(rows).toHaveCount(6);
+  await expect(rows.first()).toContainText('検証データなし');
+  await expect(rows.first().locator('time')).toHaveAttribute('datetime', (await saved())[0].recorded_at);
+  await page.locator('#eval-copy').click();
+  await expect(page.locator('#eval-export-status')).toHaveText('Markdown をコピーしました。');
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  assert(clipboard.startsWith('| # | 日時 | モデル | Perplexity | DPO 勝率 | GRPO 正答率 |'));
+  assert(clipboard.includes('| 6 |') && clipboard.includes('スキップ（検証データなし）'));
+  const downloaded = page.waitForEvent('download');
+  await page.locator('#eval-download').click();
+  const download = await downloaded;
+  assert.match(download.suggestedFilename(), /^small-llm-eval-\d{8}-\d{6}\.csv$/);
+  const csv = await fs.readFile(await download.path(), 'utf8');
+  assert(csv.startsWith('\uFEFF#,日時,モデル,Perplexity,DPO 勝率,GRPO 正答率\r\n'));
+  assert.equal(csv.trimEnd().split('\r\n').length, 7);
+  const other = await page.context().newPage();
+  await other.route('http://localhost/', (route) => route.fulfill({ body: '<html></html>', contentType: 'text/html' }));
+  await other.goto('http://localhost/');
+  const history = await records();
+  await other.evaluate(() => localStorage.clear());
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator('#eval-results')).toBeHidden();
+  await other.evaluate((items) => {
+    for (const item of items) localStorage.setItem('small_llm_eval_item_v1:' + item.id, JSON.stringify(item));
+  }, history);
+  await expect(rows).toHaveCount(6);
+  await other.close();
+  await rows.first().locator('button').click();
+  await expect(preview).toBeVisible();
   await clear.click();
   await expect(rows).toHaveCount(0);
   await expect(preview).toBeEmpty();
   await expect(preview).toBeHidden();
+  assert.deepEqual(await saved(), []);
+  assert(await page.evaluate(() => Object.keys(localStorage).some((key) =>
+    key.startsWith('small_llm_eval_clear_v1:') && Number(localStorage.getItem(key)) > 0)));
+  await page.reload();
+  await expect(page.locator('#eval-results')).toBeHidden();
+  await expect(rows).toHaveCount(0);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function checkRunComparison(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const long = 'run-' + 'a'.repeat(76);
+  const ids = [long, 'run-b', 'run-c', 'run-d', 'run-e', 'zero', 'missing'];
+  let runs = ids.map((run_id) => ({ run_id, has_metrics: run_id !== 'missing', step: run_id === 'zero' ? 0 : 6 }));
+  const calls = [];
+  const delayed = new Map();
+  let hold = true;
+  await page.route('**/*', async (route) => {
+    const { host, pathname } = new URL(route.request().url());
+    if (host !== 'studio.test') return route.abort();
+    if (!pathname.startsWith('/api/')) return route.fulfill({
+      path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname),
+    });
+    if (route.request().method() === 'DELETE') {
+      runs = runs.filter(({ run_id }) => pathname !== '/api/runs/' + run_id);
+      return route.fulfill({ json: { deleted: true } });
+    }
+    const match = pathname.match(/^\/api\/runs\/([^/]+)\/metrics$/);
+    if (match) {
+      const id = match[1];
+      calls.push(id);
+      if (hold) return new Promise((resolve) => delayed.set(id, async () => {
+        await route.fulfill({ json: [{ step: 1, loss: 4, val_loss: 3 }, { step: 6, loss: 1, val_loss: 1 }] });
+        resolve();
+      }));
+      const losses = {
+        'run-b': [null, 2.5, null, null, null, 2],
+        'run-c': [3, 3.2, 2.6, 2, 1.3, 0.5],
+        'run-d': [2, 1.8, 2.6, 2.9, 2.2, 1.5],
+      }[id] ?? [4, null, null, null, null, 1];
+      return route.fulfill({ json: losses.map((loss, i) => ({ step: i + 1, loss,
+        val_loss: id === 'run-b' ? null : i === 5 ? 1 : loss })).filter(({ loss }) => loss !== null) });
+    }
+    return route.fulfill({ json: ({
+      '/api/runs/summary': runs, '/api/runs': [], '/api/checkpoints': [],
+      '/api/lora/adapters': [], '/api/exports': [], '/api/hf/adapters': { available: false, adapters: [] },
+    })[pathname] ?? {} });
+  });
+  await page.goto('http://studio.test/#training');
+  const check = (id) => page.getByRole('checkbox', { name: id + ' を比較', exact: true });
+  const plot = page.locator('#run-compare-plot');
+  const svg = plot.locator(':scope > svg');
+  const paths = svg.locator('path.series');
+  const tip = plot.locator('.tooltip');
+  const legend = page.locator('#run-compare-legend');
+  const status = page.locator('#run-compare-status');
+  const clear = page.locator('#run-compare-clear');
+  const train = page.getByRole('button', { name: 'Train Loss' });
+  const val = page.getByRole('button', { name: 'Val Loss' });
+  await expect(status).toContainText('2 件以上');
+  await expect(check('zero')).toBeDisabled();
+  await expect(check('missing')).toBeDisabled();
+  await check(long).check();
+  await expect.poll(() => delayed.has(long)).toBe(true);
+  // The newly selected Run is drawn while the first request is still pending.
+  hold = false;
+  await check('run-b').check();
+  await expect(paths).toHaveCount(1);
+  await expect(svg.locator('.series-run-1')).toBeVisible();
+  await expect(status).toContainText('読み込み中');
+  assert.deepEqual(calls, [long, 'run-b']);
+  await delayed.get(long)();
+  await expect(paths).toHaveCount(2);
+  await expect(legend.locator('li').first()).toContainText('最新 1.000 · 2 ステップ');
+  await expect(legend.locator('strong').first()).toHaveAttribute('title', long);
+  const oldCalls = calls.length;
+  await val.click();
+  await expect(val).toHaveAttribute('aria-pressed', 'true');
+  await expect(train).toHaveAttribute('aria-pressed', 'false');
+  await expect(paths).toHaveCount(1);
+  await expect(legend.locator('li').nth(1)).toContainText('最新 未計測 · 0 ステップ');
+  await train.click();
+  await expect(paths).toHaveCount(2);
+  assert.equal(calls.length, oldCalls);
+  await svg.press('Home');
+  await expect(tip).toContainText('step 1');
+  await expect(tip).toContainText('run-b 未計測');
+  await svg.press('ArrowRight');
+  await expect(tip).toContainText('step 2');
+  await svg.press('End');
+  await expect(tip).toContainText('step 6');
+  await svg.press('ArrowLeft');
+  await expect(tip).toContainText('step 2');
+  await expect(svg.locator('.crosshair')).toHaveCount(1);
+  await expect(svg.locator('.crosshair')).toHaveCSS('stroke-width', '1px');
+  await svg.press('Escape');
+  await expect(tip).toBeHidden();
+  await expect(svg.locator('.crosshair')).toHaveCount(0);
+  await svg.hover();
+  await expect(tip).toBeVisible();
+  await check('run-c').check();
+  await check('run-d').check();
+  await expect(paths).toHaveCount(4);
+  await expect(check('run-e')).toBeDisabled();
+  await expect(status).toContainText('上限の 4 件');
+  for (const theme of ['dark', 'light']) {
+    if (await page.locator('html').getAttribute('data-theme') !== theme) await page.click('#theme-toggle');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+    assert(await page.locator('#run-compare-card, #run-summary').evaluateAll((items) =>
+      items.every((el) => el.scrollWidth <= el.clientWidth)));
+    assert(await page.locator('#run-compare-card button, #runs-table :is(button, input)').evaluateAll((items) =>
+      items.every((el) => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
+    const styles = (items) => items.map((el) => {
+      const { stroke, strokeDasharray, strokeDashoffset } = getComputedStyle(el);
+      return [stroke, strokeDasharray, strokeDashoffset];
+    });
+    const seriesStyles = await paths.evaluateAll(styles);
+    const [strokes, dashes, offsets] = seriesStyles[0].map((_, i) => seriesStyles.map((style) => style[i]));
+    assert.equal(new Set(strokes).size, 4);
+    assert.equal(new Set(dashes).size, 4);
+    assert.equal(new Set(offsets).size, 4);
+    assert.deepEqual(await legend.locator('.series').evaluateAll(styles), seriesStyles);
+    for (const [i, shape] of ['circle', 'rect', 'polygon', 'polygon'].entries()) {
+      await expect(svg.locator(`${shape}.dot-run-${i}`)).toHaveCount(2);
+      await expect(legend.locator(`${shape}.dot-run-${i}`)).toHaveCount(1);
+    }
+    const endpoints = await paths.evaluateAll((items) => items.map((path) => {
+      const point = path.getPointAtLength(path.getTotalLength());
+      return point.y;
+    }));
+    const [top, bottom] = await svg.locator('.grid-line').evaluateAll((lines) =>
+      [lines.at(-1), lines[0]].map((line) => line.y1.baseVal.value));
+    [1, 2, 0.5, 1.5].forEach((loss, i) =>
+      assert(Math.abs(endpoints[i] - (bottom - loss / 4 * (bottom - top))) < 0.01));
+    await page.locator('#run-compare-card').screenshot({ path: `/tmp/slm-compare-r5-${theme}.png` });
+    const name = legend.locator('strong').first();
+    await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+    await expect(name).toHaveCSS('white-space', 'nowrap');
+    assert(await name.evaluate((el) => el.scrollWidth > el.clientWidth));
+    await expect(legend.locator('.run-compare-stats').first()).toHaveCSS('white-space', 'nowrap');
+  }
+  await val.click();
+  await expect(paths).toHaveCount(3);
+  await expect(status).toContainText('重なっている点');
+  await expect(svg.locator('circle.dot-run-0').last()).toHaveAttribute('r', '7');
+  if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.click('#theme-toggle');
+  await page.locator('#run-compare-card').screenshot({ path: '/tmp/slm-compare-r5-overlap-dark.png' });
+  await train.click();
+  await page.locator('#runs-table tr[data-run="run-d"]').getByRole('button', { name: '削除' }).click();
+  await page.locator('#delete-confirm').click();
+  await expect(check('run-d')).toHaveCount(0);
+  await expect(paths).toHaveCount(3);
+  await expect(check('run-e')).toBeEnabled();
+  await clear.click();
+  await expect(plot).toBeHidden();
+  await expect(paths).toHaveCount(0);
+  await expect(legend).toBeHidden();
+  await expect(clear).toBeDisabled();
+  await expect(page.locator('#runs-table :checked')).toHaveCount(0);
+  await expect(status).toContainText('2 件以上');
+  await check(long).check();
+  await expect(paths).toHaveCount(1);
+  await expect(status).toContainText('1 件でもプレビュー');
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -2531,6 +2765,7 @@ async function checkDatasets(browser) {
   try {
     await checkDatasets(browser);
     await checkRunManagement(browser);
+    await checkRunComparison(browser);
     await checkEvaluation(browser);
     await checkExportChat(browser);
     await check(browser);

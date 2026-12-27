@@ -497,12 +497,30 @@ function bindGlossary() {
 /* ================= グラフ ================= */
 
 function niceTicks(min, max, count = 4) {
-  const raw = (max - min) / count;
+  const minPad = Math.max(Math.abs(min), Math.abs(max), Number.MIN_VALUE / Number.EPSILON)
+    * Number.EPSILON * 4;
+  if (max - min < minPad) {
+    min = Math.max(-Number.MAX_VALUE, min - minPad);
+    max = Math.min(Number.MAX_VALUE, max + minPad);
+  }
+  const span = max - min;
+  const raw = Number.isFinite(span) ? span / count : max / count - min / count;
   const power = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].find((m) => m * power >= raw) * power;
+  if (!(step > 0) || !Number.isFinite(step)) return [min, max];
   const ticks = [];
-  for (let i = Math.floor(min / step); i <= Math.ceil(max / step); i++) ticks.push(i * step);
-  return ticks;
+  const start = Math.floor(min / step);
+  const end = Math.ceil(max / step);
+  for (let offset = 0; offset < 20 && start + offset <= end; offset++) {
+    const tick = (start + offset) * step;
+    if (!Number.isFinite(tick)) {
+      ticks.push(tick < 0 ? min : max);
+      continue;
+    }
+    if (ticks.length && tick <= ticks.at(-1)) break;
+    ticks.push(tick);
+  }
+  return ticks.length >= 2 && ticks[0] <= min && ticks.at(-1) >= max ? ticks : [min, max];
 }
 
 /** 点が画素より多い場合、区間ごとの最小・最大だけ残して形を保つ。 */
@@ -525,7 +543,8 @@ function decimate(points, buckets) {
   return out;
 }
 
-function createChart(container, { name, series, format, fromZero = false, zeroText }) {
+function createChart(container, { name, series, format, fromZero = false, zeroText,
+  emptyText = '最初のステップを待っています', showMissing = false, onOverlap }) {
   const svg = s('svg', { tabindex: '0', role: 'group' });
   const tooltip = h('div', { class: 'tooltip', hidden: true });
   container.append(svg, tooltip);
@@ -551,50 +570,79 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     const points = series.map((line) => rows.filter((r) => Number.isFinite(r[line.key])).map((r) => [r.step, r[line.key]]));
     const values = points.flat().map((p) => p[1]);
-    const blank = !values.length ? '最初のステップを待っています' : zeroText && values.every((v) => v === 0) ? zeroText : null;
+    const blank = !values.length ? emptyText : zeroText && values.every((v) => v === 0) ? zeroText : null;
     if (blank) {
+      onOverlap?.(false);
       geometry = null;
       tooltip.hidden = true;
       svg.setAttribute('aria-label', `${name}のグラフ。${blank}`);
       svg.replaceChildren(s('text', { class: 'tick', x: width / 2, y: height / 2, 'text-anchor': 'middle' }, blank));
       return;
     }
-    let min = fromZero ? 0 : values.reduce((a, b) => Math.min(a, b));
-    let max = values.reduce((a, b) => Math.max(a, b));
+    let min = values.reduce((a, b) => Math.min(a, b), fromZero ? 0 : Infinity);
+    let max = values.reduce((a, b) => Math.max(a, b), fromZero ? 0 : -Infinity);
     if (min === max) {
       const pad = Math.abs(max) * 0.1 || 1;
-      max += pad;
-      if (!fromZero) min -= pad;
+      if (Number.isFinite(max + pad)) max += pad;
+      if (!fromZero && Number.isFinite(min - pad)) min -= pad;
     }
     const ticks = niceTicks(min, max);
     min = ticks[0];
     max = ticks.at(-1);
-    const box = { left: 62, right: width - 10, top: 8, bottom: height - 22 };
+    const runComparison = series[0]?.tone.startsWith('run-');
+    const box = runComparison
+      ? { left: 62, right: width - 12, top: 12, bottom: height - 26 }
+      : { left: 62, right: width - 10, top: 8, bottom: height - 22 };
     const first = rows[0].step;
     const last = rows.at(-1).step;
-    const x = (step) => (first === last ? (box.left + box.right) / 2 : box.left + ((step - first) / (last - first)) * (box.right - box.left));
-    const y = (value) => box.bottom - ((value - min) / (max - min)) * (box.bottom - box.top);
-    geometry = { x, y, box, width, first, last };
+    const normalize = (low, high) => {
+      const scale = Number.isFinite(high - low) ? 1 : 2;
+      const span = high / scale - low / scale;
+      return (value) => span ? (value / scale - low / scale) / span : 0.5;
+    };
+    const stepRatio = normalize(first, last);
+    const valueRatio = normalize(min, max);
+    const x = (step) => box.left + stepRatio(step) * (box.right - box.left);
+    const y = (value) => box.bottom - valueRatio(value) * (box.bottom - box.top);
+    onOverlap?.(rows.some((row) => {
+      const ys = series.map(({ key }) => row[key]).filter(Number.isFinite).map(y);
+      return ys.some((a, i) => ys.some((b, j) => j < i && Math.abs(a - b) <= 10 + 1e-6));
+    }));
+    function marker(line, row, radius) {
+      const value = row[line.key];
+      if (runComparison) {
+        const group = series.filter((item) => row[item.key] === value);
+        if (group.length > 1) radius = [3, 5, 7, 10][group.length - 1 - group.indexOf(line)];
+      }
+      return chartMarker(line.tone, x(row.step), y(value), radius);
+    }
+    geometry = { x, marker, box, width, first, last };
 
     const nodes = [];
     for (const tick of ticks) {
       nodes.push(s('line', { class: 'grid-line', x1: box.left, x2: box.right, y1: y(tick), y2: y(tick) }));
       nodes.push(s('text', { class: 'tick', x: box.left - 8, y: y(tick) + 3.5, 'text-anchor': 'end' }, format(tick)));
     }
-    const steps = first === last ? [first] : [...new Set([first, Math.round((first + last) / 2), last])];
+    const steps = first === last ? [first] : [...new Set([first, Math.round(first / 2 + last / 2), last])];
     steps.forEach((step, i) => {
       const anchor = steps.length === 1 ? 'middle' : i === 0 ? 'start' : i === steps.length - 1 ? 'end' : 'middle';
       nodes.push(s('text', { class: 'tick', x: x(step), y: height - 6, 'text-anchor': anchor }, fmtInt(step)));
     });
+    const runMarkers = [];
     series.forEach((line, i) => {
       const data = points[i];
       if (!data.length) return;
       const path = decimate(data, Math.round(box.right - box.left))
-        .map(([step, value], n) => `${n ? 'L' : 'M'}${x(step).toFixed(1)} ${y(value).toFixed(1)}`).join('');
+        .map(([step, value], n) => `${n ? 'L' : 'M'}${x(step)} ${y(value)}`).join('');
       nodes.push(s('path', { class: `series series-${line.tone}`, d: path }));
-      const marks = line.markers && data.length <= 60 ? data : [data.at(-1)];
-      for (const [step, value] of marks) nodes.push(s('circle', { class: `dot dot-${line.tone}`, cx: x(step), cy: y(value), r: 4 }));
+      const marks = line.markers && data.length <= 60 ? data
+        : runComparison && data.length > 1 ? [data[0], data.at(-1)] : [data.at(-1)];
+      for (const [step, value] of marks) {
+        if (runComparison) runMarkers.push(marker(line, rows[rowIndex(step)], 4));
+        else nodes.push(chartMarker(line.tone, x(step), y(value)));
+      }
     });
+    nodes.push(...runMarkers);
     const latest = series.map((line, i) => (points[i].length ? `${line.label} ${format(points[i].at(-1)[1])}` : null)).filter(Boolean).join('、');
     svg.setAttribute('aria-label', `${name}のグラフ。最新は ${latest}。左右の矢印キーで各ステップの値を確認できます`);
     nodes.push(s('g', { class: 'cursor' }));
@@ -610,17 +658,20 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
       return;
     }
     const row = rows[rowIndex(hover)];
-    const { x, y, box, width } = geometry;
+    const { x, marker, box, width } = geometry;
     const cx = x(row.step);
-    const marks = [s('line', { class: 'crosshair', x1: cx, x2: cx, y1: box.top, y2: box.bottom })];
+    const crosshair = s('line', { class: 'crosshair', x1: cx, x2: cx, y1: box.top, y2: box.bottom });
+    const marks = [];
     const lines = [h('strong', null, `step ${fmtInt(row.step)}`)];
     for (const line of series) {
       const value = row[line.key];
-      if (!Number.isFinite(value)) continue;
-      marks.push(s('circle', { class: `dot dot-${line.tone}`, cx, cy: y(value), r: 5 }));
-      lines.push(h('span', null, series.length > 1 ? h('i', { class: `key key-${line.tone}` }) : null, `${line.label} ${format(value)}`));
+      const measured = Number.isFinite(value);
+      if (measured) marks.push(marker(line, row, 5));
+      if (measured || showMissing) {
+        lines.push(h('span', null, series.length > 1 ? seriesKey(line.tone) : null, h('span', null, `${line.label} ${format(value)}`)));
+      }
     }
-    layer.replaceChildren(...marks);
+    layer.replaceChildren(crosshair, ...marks);
     tooltip.replaceChildren(...lines);
     tooltip.hidden = false;
     const left = cx + 12 + tooltip.offsetWidth > width ? cx - 12 - tooltip.offsetWidth : cx + 12;
@@ -632,7 +683,7 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
     const { box, first, last } = geometry;
     const px = event.clientX - svg.getBoundingClientRect().left;
     const ratio = Math.min(1, Math.max(0, (px - box.left) / (box.right - box.left)));
-    hover = first + ratio * (last - first);
+    hover = (1 - ratio) * first + ratio * last;
     drawCursor();
   });
   svg.addEventListener('pointerleave', () => { hover = null; drawCursor(); });
@@ -644,7 +695,7 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
       drawCursor();
       return;
     }
-    if (!rows.length) return;
+    if (!geometry) return;
     const index = hover === null ? rows.length - 1 : rowIndex(hover);
     const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: rows.length - 1 }[event.key];
     if (next === undefined) return;
@@ -652,16 +703,48 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
     const row = rows[Math.min(rows.length - 1, Math.max(0, next))];
     hover = row.step;
     drawCursor();
-    announce(tooltip.textContent);
+    announce([...tooltip.children].map((item) => item.textContent).join('、'));
   });
   new ResizeObserver(draw).observe(container);
 
   return {
-    update(next) {
+    update(next, options) {
+      if (options) {
+        ({ name, series } = options);
+        hover = null;
+        if (!next.length) {
+          geometry = null;
+          tooltip.hidden = true;
+          svg.replaceChildren();
+        }
+      }
       rows = next;
       draw();
     },
   };
+}
+
+function chartMarker(tone, cx, cy, radius = 4) {
+  const attrs = { class: `dot dot-${tone}` };
+  switch (tone) {
+    case 'run-1':
+      return s('rect', { ...attrs, x: cx - radius, y: cy - radius, width: 2 * radius, height: 2 * radius });
+    case 'run-2':
+      return s('polygon', { ...attrs, points: `${cx},${cy - radius} ${cx + radius},${cy + radius} ${cx - radius},${cy + radius}` });
+    case 'run-3':
+      return s('polygon', { ...attrs, points: `${cx},${cy - radius} ${cx + radius},${cy} ${cx},${cy + radius} ${cx - radius},${cy}` });
+    default:
+      return s('circle', { ...attrs, cx, cy, r: radius });
+  }
+}
+
+function seriesKey(tone) {
+  if (tone.startsWith('run-')) {
+    return s('svg', { class: 'run-compare-key', viewBox: '0 0 28 22', 'aria-hidden': 'true' },
+      s('line', { class: `series series-${tone}`, x1: 1, x2: 27, y1: 11, y2: 11 }),
+      chartMarker(tone, 14, 11));
+  }
+  return h('i', { class: `key key-${tone}`, 'aria-hidden': 'true' });
 }
 
 /* ================= Training Monitor ================= */
@@ -883,6 +966,135 @@ function showNoRuns() {
 let summaries = [];
 let summaryRevision = 0;
 let cloneConfig = null;
+const RUN_COMPARE_LIMIT = 4;
+const compareIds = new Set();
+const compareCache = new Map();
+const compareRequests = new Map();
+const compareFailed = new Set();
+const compareMetrics = { loss: 'Train Loss', val_loss: 'Val Loss' };
+const compareHint = '2 件以上チェックすると重ね合わせ比較できます。1 件でもプレビューできます。';
+let compareMetric = 'loss';
+const compareOverlapNote = h('span');
+function showCompareOverlap(overlap) {
+  compareOverlapNote.textContent = overlap
+    ? ' 重なっている点や近い系列があります。ホバーまたは左右の矢印キーで全系列の値を確認できます。' : '';
+}
+let compareChart;
+
+function combineRunMetrics(runs, metric) {
+  const byStep = new Map();
+  const series = runs.map(({ id, rows }, index) => {
+    let lastStep = -1;
+    let latest;
+    let stepCount = 0;
+    for (const row of rows ?? []) {
+      const step = row?.step;
+      if (!Number.isSafeInteger(step) || step < 0) continue;
+      if (!byStep.has(step)) byStep.set(step, { step });
+      const value = row[metric];
+      if (!Number.isFinite(value)) continue;
+      const point = byStep.get(step);
+      if (!(index in point)) stepCount++;
+      point[index] = value;
+      if (step >= lastStep) {
+        lastStep = step;
+        latest = value;
+      }
+    }
+    return { key: index, label: id, tone: `run-${index}`, latest, stepCount };
+  });
+  return { rows: [...byStep.values()].sort((a, b) => a.step - b.step), series };
+}
+
+const canCompare = (row) => row?.has_metrics && row.step > 0;
+const metricsVersion = (row) => canCompare(row) ? `${row.step}/${row.mtime_ms}` : null;
+
+function syncRunCompareControls() {
+  for (const input of $$('#run-summary input[data-compare-run]')) {
+    input.checked = compareIds.has(input.dataset.compareRun);
+    input.disabled = input.dataset.eligible === 'false' || (!input.checked && compareIds.size >= RUN_COMPARE_LIMIT);
+    if (input.dataset.eligible === 'true' && input.disabled) input.setAttribute('aria-describedby', 'run-compare-status');
+    else input.removeAttribute('aria-describedby');
+  }
+  $('#run-compare-clear').disabled = !compareIds.size;
+}
+
+function renderRunComparison() {
+  const { rows, series } = combineRunMetrics([...compareIds].map((id) =>
+    ({ id, rows: compareCache.get(id)?.rows })), compareMetric);
+  const count = compareIds.size;
+  const atLimit = count >= RUN_COMPARE_LIMIT;
+  const loading = compareRequests.size > 0;
+  const status = $('#run-compare-status');
+  status.textContent = [
+    count ? `${count} / ${RUN_COMPARE_LIMIT} 件を選択中。` : '',
+    count < 2 ? compareHint : '',
+    atLimit ? '上限の 4 件に達しました。別の Run を選ぶには、選択を 1 件解除してください。' : '',
+    loading ? '計測履歴を読み込み中…' : '',
+    compareFailed.size ? `取得できなかった Run は ${[...compareFailed].join('、')} です。「Run 一覧を更新」で再試行できます。` : '',
+  ].filter(Boolean).join(' ');
+  status.append(compareOverlapNote);
+  showCompareOverlap(false);
+  for (const button of $$('[data-compare-metric]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.compareMetric === compareMetric));
+  }
+  const legend = $('#run-compare-legend');
+  const plot = $('#run-compare-plot');
+  plot.hidden = legend.hidden = !count || (loading && !rows.length);
+  const items = series.map(({ label, tone, latest, stepCount }) =>
+    h('li', null, seriesKey(tone), h('span', { class: 'run-compare-label' },
+      h('strong', { title: label }, label),
+      h('span', { class: 'run-compare-stats' }, `最新 ${fmtLoss(latest)} · ${fmtInt(stepCount)} ステップ`))));
+  legend.replaceChildren(...items);
+  compareChart.update(rows, { name: compareMetrics[compareMetric], series });
+}
+
+function refreshRunComparison() {
+  const versions = new Map(summaries.map((row) => [row.run_id, metricsVersion(row)]));
+  for (const [id, request] of compareRequests) {
+    if (compareIds.has(id) && request.sig === versions.get(id)) continue;
+    compareRequests.delete(id);
+    request.controller.abort();
+  }
+  compareFailed.clear();
+  for (const id of compareIds) {
+    const sig = versions.get(id);
+    if (!sig || compareCache.get(id)?.version === sig || compareRequests.has(id)) continue;
+    const request = { controller: new AbortController(), sig };
+    compareRequests.set(id, request);
+    fetchRunComparison(id, request);
+  }
+  syncRunCompareControls();
+  renderRunComparison();
+}
+
+async function fetchRunComparison(id, request) {
+  try {
+    const rows = await api(`/api/runs/${encodeURIComponent(id)}/metrics`, { signal: request.controller.signal });
+    if (!Array.isArray(rows)) throw new Error('計測履歴の形式が不正です');
+    if (compareRequests.get(id) === request) compareCache.set(id, { version: request.sig, rows });
+  } catch {
+    if (compareRequests.get(id) === request) compareFailed.add(id);
+  } finally {
+    if (compareRequests.get(id) === request) {
+      compareRequests.delete(id);
+      renderRunComparison();
+    }
+  }
+}
+
+function compareCheckbox(row) {
+  const id = row.run_id;
+  return h('input', {
+    type: 'checkbox', class: 'run-compare-check', 'aria-label': `${id} を比較`,
+    'data-compare-run': id, 'data-eligible': String(Boolean(canCompare(row))),
+    onchange: (event) => {
+      if (event.target.checked && compareIds.size < RUN_COMPARE_LIMIT) compareIds.add(id);
+      else compareIds.delete(id);
+      refreshRunComparison();
+    },
+  });
+}
 
 async function refreshSummary() {
   const revision = ++summaryRevision;
@@ -895,8 +1107,19 @@ async function refreshSummary() {
     if (box.firstElementChild && JSON.stringify(rows) === JSON.stringify(summaries)) return;
     const focused = document.activeElement;
     const activeId = focused.closest('#run-summary tr')?.dataset.run;
-    const activeAction = activeId && focused.textContent;
+    const activeAction = activeId && (focused.getAttribute('aria-label') || focused.textContent);
+    const before = new Map(summaries.map((row) => [row.run_id, metricsVersion(row)]));
+    const after = new Map(rows.map((row) => [row.run_id, metricsVersion(row)]));
     summaries = rows;
+    let compareChanged = false;
+    for (const id of compareCache.keys()) {
+      if (compareCache.get(id).version !== after.get(id)) compareCache.delete(id);
+    }
+    for (const id of compareIds) {
+      if (!after.get(id)) compareIds.delete(id);
+      if (before.get(id) !== after.get(id)) compareChanged = true;
+    }
+    if (compareChanged) refreshRunComparison();
     if (!rows.length) {
       box.textContent = '比較できる Run はありません。';
       return;
@@ -905,7 +1128,7 @@ async function refreshSummary() {
     const button = (label, disabled, onclick) => h('button', {
       type: 'button', class: 'btn btn-small', disabled, onclick,
     }, label);
-    const table = h('table', { 'aria-labelledby': 'run-summary-title' },
+    const table = h('table', { id: 'runs-table', 'aria-labelledby': 'run-summary-title' },
       h('thead', null, h('tr', null, labels.map((label) => h('th', { scope: 'col' }, label)))),
       h('tbody', null, rows.map((row) => {
         const id = row.run_id;
@@ -918,7 +1141,8 @@ async function refreshSummary() {
           button('設定コピー', !row.config, () => copyRun(row)),
           deleteButton('runs', id));
         const cells = [
-          h('div', null, id, (row.warnings ?? []).map((warning) => h('p', { class: 'hint' }, warning))),
+          h('div', { class: 'run-compare-name' }, compareCheckbox(row),
+            h('div', null, id, (row.warnings ?? []).map((warning) => h('p', { class: 'hint' }, warning)))),
           row.config?.lora ? 'LoRA' : row.kind?.toUpperCase() ?? '不明',
           STATUS[row.status]?.[1] ?? '不明', row.step ?? '未計測',
           fmtLoss(row.loss), fmtLoss(row.val_loss), fmtLoss(row.val_reward),
@@ -927,9 +1151,11 @@ async function refreshSummary() {
         return h('tr', { 'data-run': id }, cells.map((value, i) => h('td', { 'data-label': labels[i] }, value)));
       })));
     box.replaceChildren(table);
+    syncRunCompareControls();
     if (activeId) {
-      const replacement = $$('tr button', table).find((btn) =>
-        btn.closest('tr').dataset.run === activeId && btn.textContent === activeAction && !btn.disabled);
+      const replacement = $$('tr :is(button, input)', table).find((control) =>
+        control.closest('tr').dataset.run === activeId
+        && (control.getAttribute('aria-label') || control.textContent) === activeAction && !control.disabled);
       (replacement ?? $('#runs-refresh')).focus({ preventScroll: true });
     }
   } catch {
@@ -1009,6 +1235,10 @@ function confirmDeletion(type, name) {
     error.textContent = '';
     try {
       await api('/api/' + type + '/' + encodeURIComponent(name), { method: 'DELETE' });
+      if (run) {
+        compareCache.delete(name);
+        if (compareIds.delete(name)) refreshRunComparison();
+      }
       if (run && state.runId === name) showNoRuns();
       if (run && state.job?.run_id === name) dismissJob();
       await Promise.all([refreshRuns(), refreshModels()]);
@@ -1404,6 +1634,21 @@ async function submitMerge(event) {
 
 function bindTraining() {
   createCharts();
+  compareChart = createChart($('#run-compare-plot'), {
+    name: compareMetrics.loss, series: [], format: fmtLoss, emptyText: 'この指標の計測値はありません', showMissing: true,
+    onOverlap: showCompareOverlap,
+  });
+  for (const button of $$('[data-compare-metric]')) {
+    button.addEventListener('click', () => {
+      compareMetric = button.dataset.compareMetric;
+      renderRunComparison();
+    });
+  }
+  $('#run-compare-clear').addEventListener('click', () => {
+    compareIds.clear();
+    refreshRunComparison();
+    ($('#runs-table input:not(:disabled)') ?? $('#runs-refresh')).focus();
+  });
   syncJobKind();
   $('#merge-form').addEventListener('submit', submitMerge);
   $('#merge-id').addEventListener('input', (event) => event.target.removeAttribute('aria-invalid'));
@@ -1411,6 +1656,7 @@ function bindTraining() {
   $('#runs-refresh').addEventListener('click', async () => {
     const before = state.runId;
     await refreshRuns();
+    if (compareFailed.size) refreshRunComparison();
     refreshGuide();
     if (before && before === state.runId) selectRun(before);
   });
@@ -2498,13 +2744,203 @@ async function refreshExports() {
 
 let evaluating = false;
 let evalListKey = null;
+const EVAL_HISTORY_KEY = 'small_llm_eval_history_v1';
+const EVAL_ITEM_PREFIX = 'small_llm_eval_item_v1:';
+const EVAL_CLEAR_PREFIX = 'small_llm_eval_clear_v1:';
+const EVAL_CLEARED_KEY = 'small_llm_eval_cleared_at_v1';
+const EVAL_HISTORY_LIMIT = 50;
+const EVAL_COLUMNS = ['#', '日時', 'モデル', 'Perplexity', 'DPO 勝率', 'GRPO 正答率'];
+let evalHistory = [];
+let evalStorageStatus = '';
+let lastKnownClearedAt = 0;
+
+function validEvalResult(result) {
+  const { model, metrics, device, val_batches } = result ?? {};
+  if (!metrics || typeof model?.run_id !== 'string' || typeof model.which !== 'string'
+    || !Number.isFinite(model.step) || !Number.isFinite(model.context_len) || typeof model.tokenizer !== 'string'
+    || typeof device !== 'string' || !Number.isFinite(val_batches)) return false;
+  if (model.export_name != null && (typeof model.export_name !== 'string'
+    || typeof model.format !== 'string' || typeof model.precision !== 'string')) return false;
+  if ((metrics.perplexity?.window != null && !Number.isFinite(metrics.perplexity.window))
+    || (metrics.grpo?.max_tokens != null && !Number.isFinite(metrics.grpo.max_tokens))) return false;
+  const fields = {
+    perplexity: ['perplexity', 'val_loss', 'batches', 'tokens'],
+    dpo: ['win_rate', 'wins', 'total', 'mean_margin'],
+    grpo: ['accuracy', 'correct', 'total'],
+  };
+  return Object.entries(fields).every(([name, keys]) => {
+    const metric = metrics[name];
+    if ((metric?.file != null && typeof metric.file !== 'string')
+      || (metric?.sha256 != null && typeof metric.sha256 !== 'string')) return false;
+    if (metric?.status === 'skipped') return typeof metric.reason?.message === 'string';
+    if (metric?.status !== 'ok' || !keys.every((key) => Number.isFinite(metric[key]))) return false;
+    return name !== 'grpo' || (Array.isArray(metric.examples) && metric.examples.every((item) =>
+      typeof item?.prompt === 'string' && ['number', 'string'].includes(typeof item.expected)
+      && typeof item.generated === 'string' && typeof item.correct === 'boolean'));
+  });
+}
+
+function evalStorageId() {
+  return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+}
+
+function evalStorageKeys(prefix) {
+  return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+    .filter((key) => key?.startsWith(prefix));
+}
+
+function evalClearedAt() {
+  let scannedMax = 0;
+  for (const key of evalStorageKeys(EVAL_CLEAR_PREFIX)) {
+    const match = /^(\d+):[^:]+$/.exec(key.slice(EVAL_CLEAR_PREFIX.length));
+    if (!match) continue;
+    const cleared = Number(match[1]);
+    if (Number.isSafeInteger(cleared)) scannedMax = Math.max(scannedMax, cleared);
+  }
+  try {
+    const legacy = Number(localStorage.getItem(EVAL_CLEARED_KEY));
+    if (Number.isSafeInteger(legacy)) scannedMax = Math.max(scannedMax, legacy);
+  } catch { /* The marker names still carry their generations. */ }
+  // Concurrent storage changes can make an indexed scan miss a marker.
+  lastKnownClearedAt = Math.max(lastKnownClearedAt, scannedMax);
+  return lastKnownClearedAt;
+}
+
+function readEvalRecord(key) {
+  try { return JSON.parse(localStorage.getItem(key)); }
+  catch { return null; }
+}
+
+function validEvalEntry(item) {
+  const timestamp = item?.recorded_at;
+  return typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp))
+    && new Date(timestamp).toISOString() === timestamp && validEvalResult(item);
+}
+
+function evalRecords() {
+  const records = [];
+  for (const key of evalStorageKeys(EVAL_ITEM_PREFIX)) {
+    const item = readEvalRecord(key);
+    if (typeof item?.id === 'string' && key === EVAL_ITEM_PREFIX + item.id && Number.isSafeInteger(item.created_at)
+      && validEvalEntry(item.entry)) records.push(item);
+  }
+  return records.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+}
+
+function loadEvalHistory() {
+  try {
+    const legacy = readEvalRecord(EVAL_HISTORY_KEY);
+    const records = evalRecords();
+    const cleared = evalClearedAt();
+    const history = !cleared && Array.isArray(legacy) ? legacy.filter(validEvalEntry) : [];
+    for (const item of records) {
+      if (item.created_at > cleared) history.push(item.entry);
+    }
+    return history.slice(-EVAL_HISTORY_LIMIT);
+  } catch { return []; }
+}
+
+function appendEvalHistory(entry) {
+  try {
+    const records = evalRecords();
+    const generation = evalClearedAt();
+    if (records.some((item) => item.created_at > generation && item.entry.recorded_at === entry.recorded_at
+      && JSON.stringify(item.entry) === JSON.stringify(entry))) {
+      evalHistory = loadEvalHistory();
+      evalStorageStatus = '';
+      return;
+    }
+    const created_at = Math.max(Date.now(), generation + 1);
+    // Preserve sequential writes within one millisecond. Concurrent writers
+    // can choose the same sequence, but never share a storage key.
+    const last = records.at(-1);
+    const sequence = last?.created_at === created_at ? (Number(last.id.split(':')[0]) || 0) + 1 : 0;
+    const id = String(sequence).padStart(12, '0') + ':' + evalStorageId();
+    const encoded = JSON.stringify({ id, created_at, entry });
+    localStorage.setItem(EVAL_ITEM_PREFIX + id, encoded);
+    const items = evalRecords();
+    const cleared = evalClearedAt();
+    items.forEach((item, i) => {
+      if (item.created_at <= cleared || i < items.length - EVAL_HISTORY_LIMIT) {
+        localStorage.removeItem(EVAL_ITEM_PREFIX + item.id);
+      }
+    });
+    evalHistory = loadEvalHistory();
+    evalStorageStatus = '';
+  } catch {
+    evalHistory = [...loadEvalHistory(), entry].slice(-EVAL_HISTORY_LIMIT);
+    evalStorageStatus = '履歴をブラウザに保存できませんでした。';
+  }
+}
+
+function clearEvalHistory() {
+  evalHistory = [];
+  evalStorageStatus = '';
+  try {
+    // Only delete keys already present before publishing the new generation.
+    const keys = evalStorageKeys(EVAL_ITEM_PREFIX);
+    const current = evalClearedAt();
+    const cleared = Math.max(Date.now(), current + 1);
+    // Keep all markers so readers holding an older key list retain their generation.
+    localStorage.setItem(EVAL_CLEAR_PREFIX + cleared + ':' + evalStorageId(), String(cleared));
+    lastKnownClearedAt = Math.max(lastKnownClearedAt, cleared);
+    for (const key of keys) localStorage.removeItem(key);
+    localStorage.removeItem(EVAL_HISTORY_KEY);
+  } catch {
+    evalStorageStatus = 'ブラウザに保存された履歴を削除できませんでした。';
+  }
+}
+
+const evalModelName = (model) => model.export_name ? exportLabel(model) : checkpointLabel(model);
+const evalPerplexity = (metric) => `${fmtLoss(metric.perplexity)}${metric.capped ? '（上限）' : ''}`;
+const evalSkipped = (metric) => `スキップ（${metric.reason.message}）`;
+
+function evalExportRows(history) {
+  const score = (metric, format) => metric.status === 'skipped' ? evalSkipped(metric) : format(metric);
+  return [EVAL_COLUMNS, ...history.map(({ model, recorded_at, metrics: { perplexity, dpo, grpo } }, i) => [
+    i + 1, recorded_at, evalModelName(model), score(perplexity, evalPerplexity),
+    score(dpo, (metric) => fmtPercent(metric.win_rate)), score(grpo, (metric) => fmtPercent(metric.accuracy)),
+  ])];
+}
+
+function formatEvalMarkdown(history) {
+  const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replace(/[\\|`*_~\[\]]/g, '\\$&').replace(/\r\n|[\r\n]/g, '<br>');
+  const [head, ...rows] = evalExportRows(history);
+  return [head, head.map(() => '---'), ...rows].map((row) => `| ${row.map(escape).join(' | ')} |`).join('\n');
+}
+
+function formatEvalCsv(history) {
+  const escape = (value) => {
+    const text = String(value);
+    const safe = /^[\t\r\n]|^[\s\x00-\x1f\x7f]*[=+\-@]/.test(text) ? "'" + text : text;
+    return /[",\r\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
+  };
+  return '\uFEFF' + evalExportRows(history).map((row) => row.map(escape).join(',')).join('\r\n') + '\r\n';
+}
+
+function downloadEvalCsv(history) {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  const date = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
+  const time = pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+  const url = URL.createObjectURL(new Blob([formatEvalCsv(history)], { type: 'text/csv;charset=utf-8' }));
+  const link = h('a', { href: url, download: `small-llm-eval-${date}-${time}.csv`, hidden: true });
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
 
 function syncEvaluation() {
   const select = $('#eval-model');
   const loading = posttrainModels.pending || exportStatus === 'loading';
   const failed = posttrainModels.customError || exportStatus === 'error';
   const busy = loading || evaluating;
-  const count = $('#eval-rows').childElementCount;
+  const count = evalHistory.length;
   const groups = [
     ['チェックポイント', state.checkpoints.filter((c) => ['latest', 'best'].includes(c.which)), checkpointLabel],
     ['Studio INT8', exportsList.filter((c) => c.manifest.format === 'checkpoint'), (c) => exportLabel(c.manifest)],
@@ -2531,6 +2967,7 @@ function syncEvaluation() {
   $('#eval-batches').disabled = evaluating;
   $('#eval-submit').disabled = select.disabled || !select.value;
   $('#eval-clear').disabled = evaluating || !count;
+  $('#eval-storage-status').textContent = evalStorageStatus;
   $('#eval-status').textContent = evaluating ? '評価を実行中…'
     : loading ? 'モデル一覧を読み込み中…'
     : failed ? '一覧を取得できません。「一覧を更新」で再試行してください。'
@@ -2540,11 +2977,9 @@ function syncEvaluation() {
     : 'モデルを選んで評価を実行すると、ここに結果が追加されます。';
 }
 
-function evaluationRow({ model, device, val_batches, metrics }) {
+function evaluationRow({ model, device, val_batches, metrics, recorded_at }, index) {
   const { perplexity: p, dpo: d, grpo: g } = metrics;
-  const number = $('#eval-rows').childElementCount + 1;
-  const name = model.export_name ? exportLabel(model) : checkpointLabel(model);
-  const title = `#${number} ${name}`;
+  const title = `#${index + 1} ${evalModelName(model)}`;
   const action = g.status === 'ok' ? '採点を見る' : '条件を見る';
   const cell = (label, metric, values) => {
     const attrs = { role: 'cell', 'data-label': label };
@@ -2572,13 +3007,15 @@ function evaluationRow({ model, device, val_batches, metrics }) {
         `${device} · context ${model.context_len} · 検証バッチ上限 ${val_batches}`),
       h('p', {}, `Perplexity 窓幅 ${p.window} · DPO 参照補正なし、同点も集計 · GRPO greedy 最大 ${g.max_tokens} トークン`),
       h('code', {}, 'tokenizer SHA-256 ' + model.tokenizer),
-      ...Object.values(metrics).filter((m) => m.file).map((m) => h('code', {}, m.file, m.sha256 && ' · SHA-256 ' + m.sha256))));
+      ...[p, d, g].filter((m) => m.file).map((m) => h('code', {}, m.file, m.sha256 && ' · SHA-256 ' + m.sha256))));
     preview.hidden = false;
     preview.focus();
   }
   return h('tr', { role: 'row' },
-    h('th', { role: 'rowheader', scope: 'row' }, title, h('small', {}, model.export_name && checkpointLabel(model), ' ', device)),
-    cell('Perplexity', p, () => [`${fmtLoss(p.perplexity)}${p.capped ? '（上限）' : ''}`, `loss ${fmtLoss(p.val_loss)} · ${p.batches} 窓 / ${p.tokens} tokens`]),
+    h('th', { role: 'rowheader', scope: 'row', title }, h('span', { class: 'eval-model-name', title }, title),
+      h('small', {}, model.export_name && `${checkpointLabel(model)} · `, device),
+      h('small', {}, h('time', { datetime: recorded_at }, new Date(recorded_at).toLocaleString('ja-JP')))),
+    cell('Perplexity', p, () => [evalPerplexity(p), `loss ${fmtLoss(p.val_loss)} · ${p.batches} 窓 / ${p.tokens} tokens`]),
     cell('DPO 勝率', d, () => [fmtPercent(d.win_rate), `${d.wins} / ${d.total} · ${fmtLoss(d.mean_margin)}`]),
     cell('GRPO 算数正答率', g, () => [fmtPercent(g.accuracy), `${g.correct} / ${g.total}`]),
     h('td', { role: 'cell', 'data-label': '採点プレビュー' }, h('button', { class: 'btn', type: 'button', onclick: showDetails, 'aria-controls': 'eval-preview',
@@ -2589,9 +3026,52 @@ function bindEvaluation() {
   const select = $('#eval-model');
   const error = $('#eval-error');
   const rows = $('#eval-rows');
+  const results = $('#eval-results');
+  const preview = $('#eval-preview');
+  const exportStatus = $('#eval-export-status');
   // Keep the table semantics when the narrow layout uses block and grid display.
   $('#eval-results table').setAttribute('role', 'table');
   rows.setAttribute('role', 'rowgroup');
+  function renderHistory() {
+    rows.replaceChildren(...evalHistory.map(evaluationRow));
+    results.hidden = !evalHistory.length;
+    preview.replaceChildren();
+    preview.hidden = true;
+    exportStatus.textContent = '';
+  }
+  function reloadHistory() {
+    evalHistory = loadEvalHistory();
+    evalStorageStatus = '';
+    renderHistory();
+  }
+  reloadHistory();
+  window.addEventListener('storage', (event) => {
+    if (event.key !== null && event.key !== EVAL_HISTORY_KEY && event.key !== EVAL_CLEARED_KEY
+      && !event.key.startsWith(EVAL_ITEM_PREFIX) && !event.key.startsWith(EVAL_CLEAR_PREFIX)) return;
+    reloadHistory();
+    syncEvaluation();
+  });
+  $('#eval-copy').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    exportStatus.textContent = '';
+    try {
+      await navigator.clipboard.writeText(formatEvalMarkdown(evalHistory));
+      exportStatus.textContent = 'Markdown をコピーしました。';
+    } catch {
+      exportStatus.textContent = 'Markdown をコピーできませんでした。';
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $('#eval-download').addEventListener('click', () => {
+    try {
+      downloadEvalCsv(evalHistory);
+      exportStatus.textContent = 'CSV のダウンロードを開始しました。';
+    } catch {
+      exportStatus.textContent = 'CSV をダウンロードできませんでした。';
+    }
+  });
   $('#eval-refresh').addEventListener('click', refreshModels);
   select.addEventListener('change', () => {
     select.dataset.chosen = select.value;
@@ -2599,11 +3079,11 @@ function bindEvaluation() {
     syncEvaluation();
   });
   $('#eval-clear').addEventListener('click', () => {
-    rows.replaceChildren();
-    $('#eval-preview').replaceChildren();
-    $('#eval-preview').hidden = $('#eval-results').hidden = true;
+    clearEvalHistory();
+    renderHistory();
     error.textContent = '';
     syncEvaluation();
+    ($('#eval-submit').disabled ? $('#eval-refresh') : $('#eval-submit')).focus();
   });
   $('#eval-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -2615,8 +3095,11 @@ function bindEvaluation() {
     error.textContent = '';
     syncEvaluation();
     try {
-      rows.append(evaluationRow(await api('/api/eval', { body })));
-      $('#eval-results').hidden = false;
+      const result = await api('/api/eval', { body });
+      if (!validEvalResult(result)) throw new Error('評価結果の形式が不正です。');
+      const entry = { ...result, recorded_at: new Date().toISOString() };
+      appendEvalHistory(entry);
+      renderHistory();
     } catch (err) {
       const message = err.status === 409 ? 'GPU は使用中です。' : err.message;
       error.textContent = message + ' 「評価を実行」で再試行してください。';

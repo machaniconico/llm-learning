@@ -4,7 +4,7 @@ import torch
 from tokenizers import Tokenizer
 from torch import Tensor
 
-from .config import GenerateConfig
+from .config import ChatMessage, GenerateConfig
 from .model import Cache, Transformer
 from .tokenizer import ASSISTANT, BOS, EOS, SPECIAL, USER
 
@@ -12,6 +12,29 @@ from .tokenizer import ASSISTANT, BOS, EOS, SPECIAL, USER
 def prompt_ids(tok: Tokenizer, text: str, chat: bool = False) -> list[int]:
     ids = tok.encode(text).ids
     return [BOS, USER, *ids, ASSISTANT] if chat else [BOS, *ids]
+
+
+def chat_prompt_ids(
+    tok: Tokenizer, messages: list[ChatMessage], max_ids: int, *, reserve: int = 0
+) -> list[int]:
+    latest = prompt_ids(tok, messages[-1].content, True)
+    if len(latest) > max_ids:
+        raise ValueError("prompt exceeds context_len")
+    remaining = max_ids - reserve - len(latest)
+    pairs = []
+    for i in range(len(messages) - 3, -1, -2):
+        user = tok.encode(messages[i].content).ids
+        answer = tok.encode(messages[i + 1].content).ids
+        pair = [USER, *user, ASSISTANT, *answer, EOS]
+        if len(pair) > remaining:
+            break
+        pairs.append(pair)
+        remaining -= len(pair)
+    ids = [BOS]
+    for pair in reversed(pairs):
+        ids.extend(pair)
+    ids.extend(latest[1:])
+    return ids
 
 
 def sample(

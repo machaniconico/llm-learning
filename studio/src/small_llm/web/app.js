@@ -37,6 +37,8 @@ const state = {
   pollTimer: 0,
   gen: null,
   generationSeq: 0,
+  historyKey: null,
+  chatHistory: [],
   draftRevision: 0,
   modelsChanged: false,
   insp: null,
@@ -1427,7 +1429,7 @@ const SLIDERS = [
   { key: 'max_tokens', label: 'Max tokens', min: 1, max: 1024, step: 1, value: 128 },
   { key: 'temperature', label: 'Temperature', min: 0.05, max: 2, step: 0.05, value: 0.8 },
   { key: 'top_k', label: 'Top-k (0 で無効)', min: 0, max: 200, step: 1, value: 40 },
-  { key: 'top_p', label: 'Top-p', min: 0.05, max: 1, step: 0.05, value: 0.95 },
+  { key: 'top_p', label: 'Top-p', min: 0.05, max: 1, step: 0.01, value: 0.95 },
   { key: 'repetition_penalty', label: 'Repetition penalty', min: 0.5, max: 2, step: 0.05, value: 1 },
 ];
 
@@ -1436,14 +1438,54 @@ const chatMode = () => selectedCheckpoint()?.which === 'HF' ? 'chat' : $('input[
 // 小数刻みのスライダーは 2 桁で表示する(送信値は input.value のまま)。
 const sliderText = (spec, value) => (spec.step < 1 ? Number(value).toFixed(2) : String(value));
 
+const GENERATION_PRESETS = {
+  正確: { temperature: 0.2, top_k: 20, top_p: 0.85, repetition_penalty: 1.05 },
+  バランス: { temperature: 0.8, top_k: 40, top_p: 0.95, repetition_penalty: 1 },
+  創造的: { temperature: 1.2, top_k: 100, top_p: 0.98, repetition_penalty: 1.1 },
+};
+
+function syncPresets() {
+  for (const button of $$('#generation-presets button')) {
+    const values = GENERATION_PRESETS[button.dataset.preset];
+    const matches = Object.entries(values).every(([key, value]) => Number($('#s-' + key).value) === value);
+    button.setAttribute('aria-pressed', String(matches));
+  }
+}
+
+function syncChatHistory() {
+  const toggle = $('#chat-history');
+  const model = selectedCheckpoint();
+  const reason = $('#compare-mode').checked ? '比較モードでは履歴を使えません。'
+    : chatMode() !== 'chat' ? '続き書きでは履歴を使えません。'
+    : !model ? 'モデルを選択してください。' : '';
+  const key = !reason && toggle.checked ? ckptKey(model) : null;
+  if (state.historyKey !== key) state.chatHistory = [];
+  state.historyKey = key;
+  toggle.disabled = Boolean(reason || state.gen);
+  $('#history-count').textContent = `履歴 ${state.chatHistory.length / 2} 往復`;
+  $('#history-note').textContent = reason || '最大31往復。長い会話は古い順に省きます。';
+}
+
 function renderSliders() {
+  $('#generation-presets').replaceChildren(...Object.entries(GENERATION_PRESETS).map(([label, values]) =>
+    h('button', { type: 'button', class: 'btn', 'data-preset': label, onclick: () => {
+      for (const [key, value] of Object.entries(values)) {
+        const input = $('#s-' + key);
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      }
+    } }, label)));
   $('#sliders').replaceChildren(...SLIDERS.map((spec) => {
     const id = `s-${spec.key}`;
     const output = h('output', { for: id }, sliderText(spec, spec.value));
     const input = h('input', { id, type: 'range', min: spec.min, max: spec.max, step: spec.step, value: spec.value });
-    input.addEventListener('input', () => { output.textContent = sliderText(spec, input.value); });
+    input.addEventListener('input', () => {
+      output.textContent = sliderText(spec, input.value);
+      syncPresets();
+    });
     return h('div', { class: 'slider' }, h('label', { for: id }, spec.label), output, input);
   }));
+  syncPresets();
 }
 
 function comparisonModel() {
@@ -1477,6 +1519,7 @@ function syncContextLimit() {
     if (exportReason(m)) info.append(h('p', null, exportReason(m)));
   }
   syncModelStatus();
+  syncChatHistory();
   $('#chat-mode').hidden = selected?.which === 'HF';
   $('.topk').hidden = $('#chat-mode').hidden || $('#compare-mode').checked;
   $('#prompt').placeholder = chatMode() === 'chat' ? '日本の首都は？' : 'Once upon a time';
@@ -1511,10 +1554,13 @@ function renderLogEmpty() {
     return;
   }
   const chat = chatMode() === 'chat';
+  const history = $('#chat-history');
   const examples = chat ? ['日本の首都は？', 'Two plus two?'] : ['Once upon a time', '日本の首都は'];
   log.replaceChildren(emptyState(
     chat ? '質問を入力してください' : '続きを書かせる文章を入力してください',
-    chat ? 'SFT 済みのチェックポイント向けです。各質問は独立して処理され、前の会話は引き継がれません。' : null,
+    chat ? (history.checked && !history.disabled
+      ? 'SFT 済みのチェックポイント向けです。前の会話を引き継いで質問できます。'
+      : 'SFT 済みのチェックポイント向けです。各質問は独立して処理され、前の会話は引き継がれません。') : null,
     { actions: h('div', { class: 'chips' }, examples.map((text) => h('button', {
       type: 'button',
       class: 'btn btn-small',
@@ -1613,7 +1659,8 @@ function setGenerating(active) {
   $('#compare-ckpt').disabled = active || !state.checkpoints.length;
   $('#ckpt-select').disabled = active || !chatModels().length;
   $('#chat-mode').disabled = active;
-  for (const input of $$('#sliders input')) input.disabled = active;
+  syncChatHistory();
+  for (const input of $$('#sliders input, #generation-presets button')) input.disabled = active;
   syncExportActions();
   if (!active && state.modelsChanged) renderChatModels();
   $('#log').setAttribute('aria-busy', String(active));
@@ -1713,6 +1760,9 @@ async function generate(event) {
   }
   const second = comparisonModel();
   const settings = { prompt };
+  const history = state.historyKey ? state.chatHistory : null;
+  const question = { role: 'user', content: prompt };
+  if (history) settings.messages = [...history, question];
   for (const spec of SLIDERS) settings[spec.key] = Number($(`#s-${spec.key}`).value);
 
   const controller = new AbortController();
@@ -1755,6 +1805,11 @@ async function generate(event) {
       outcome = await streamCard(item, settings, chat, Boolean(second), controller.signal);
     }
     if (generation !== state.generationSeq) return;
+    if (history === state.chatHistory && !controller.signal.aborted && active.output.data.trim()) {
+      history.push(question, { role: 'assistant', content: active.output.data });
+      // Leave room for the next user message within the API's 64-message limit.
+      if (history.length > 62) history.splice(0, 2);
+    }
     if (!ckpt.manifest) store.set('slm-observed', ckptKey(ckpt));
     if (second) outcome = '比較完了';
   } catch (error) {
@@ -1796,7 +1851,12 @@ function bindChat() {
     state.gen?.abort();
     $('#prompt').focus();
   });
+  $('#chat-history').addEventListener('change', () => {
+    syncChatHistory();
+    renderLogEmpty();
+  });
   $('#chat-clear').addEventListener('click', () => {
+    state.chatHistory = [];
     state.generationSeq++;
     state.gen?.abort();
     state.gen = null;

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import torch
 
-from .config import RUNS, HFGenerateConfig
+from .config import RUNS, ChatInput, ChatMessage, HFGenerateConfig
 from .generate import sample
 from .model import device_name
 from .train_hf import chat_ids, hf_modules, load_base, snapshot_id
@@ -26,8 +26,29 @@ def load_hf_adapter(cfg: HFGenerateConfig, device: str):
     return tok, model.to(device).eval()
 
 
-def stream_hf(model, tok, prompt: str, cfg: HFGenerateConfig) -> Iterator[dict]:
-    history = chat_ids(tok, [{"role": "user", "content": prompt}], True)
+def hf_chat_prompt_ids(
+    tok, messages: list[ChatMessage], max_ids: int, *, reserve: int = 0
+) -> list[int]:
+    turns = [msg.model_dump() for msg in messages]
+    for start in range(0, len(turns), 2):
+        ids = chat_ids(tok, turns[start:], True)
+        limit = max_ids if start == len(turns) - 1 else max_ids - reserve
+        if len(ids) <= limit:
+            return ids
+    raise ValueError("prompt exceeds context length")
+
+
+def stream_hf(
+    model, tok, prompt: str, cfg: HFGenerateConfig, ids: list[int] | None = None
+) -> Iterator[dict]:
+    if ids is not None:
+        history = ids.copy()
+    elif isinstance(cfg, ChatInput) and cfg.messages is not None:
+        history = hf_chat_prompt_ids(
+            tok, cfg.messages, model.config.max_position_embeddings, reserve=cfg.max_tokens
+        )
+    else:
+        history = chat_ids(tok, [{"role": "user", "content": prompt}], True)
     remaining = model.config.max_position_embeddings - len(history)
     if remaining < 0:
         raise ValueError("prompt exceeds context length")

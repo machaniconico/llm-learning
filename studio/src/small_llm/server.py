@@ -5,11 +5,14 @@ import threading
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import torch
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -20,6 +23,7 @@ from .benchmark import benchmark_export
 from .config import (
     DATA,
     RUNS,
+    ChatInput,
     DataPrepareConfig,
     DPOConfig,
     EvalConfig,
@@ -51,8 +55,8 @@ from .export import (
     read_export,
     validate_export_weights,
 )
-from .generate import generate, prompt_ids
-from .hf_generate import load_hf_adapter, stream_hf
+from .generate import chat_prompt_ids, generate, prompt_ids
+from .hf_generate import hf_chat_prompt_ids, load_hf_adapter, stream_hf
 from .lora import merge_adapter_run
 from .model import device_name, environment, inspect_attention
 from .tokenizer import (
@@ -85,6 +89,15 @@ RUN_ID_ADAPTER = TypeAdapter(RunID)
 HF_FILES = ("studio.json", "adapter_config.json", "adapter_model.safetensors")
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except UnicodeEncodeError:
+        # FastAPI echoes invalid input, including unpaired JSON surrogates.
+        return JSONResponse({"detail": "Invalid UTF-8 input"}, status_code=422)
+
+
 class Inspection(Settings):
     text: str
 
@@ -100,11 +113,10 @@ class TraceRequest(Settings):
     text: str = Field(max_length=256)
 
 
-class Request(GenerateConfig):
+class Request(ChatInput, GenerateConfig):
+    prompt: str = ""
     run_id: RunID = "pretrain"
     which: str = "latest"
-    prompt: str = ""
-    chat: bool = False
 
 
 class MergeRequest(Settings):
@@ -112,8 +124,8 @@ class MergeRequest(Settings):
     run_id: RunID
 
 
-class HFRequest(HFGenerateConfig):
-    prompt: str
+class HFRequest(ChatInput, HFGenerateConfig):
+    chat: Literal[True] = True
 
 
 def acquire() -> None:
@@ -641,7 +653,15 @@ def export_generate_stream(body: ExportGenerateConfig) -> StreamingResponse:
                 raise HTTPException(422, "GGUF inference requires llama.cpp")
             transformers = require_hf()[0] if m.format == "hf" else None
             tok = export_tokenizer(m)
-            ids = prompt_ids(tok, body.prompt, body.chat)
+            if body.messages is not None:
+                try:
+                    ids = chat_prompt_ids(
+                        tok, body.messages, m.model.context_len - body.max_tokens
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, "prompt exceeds context_len") from exc
+            else:
+                ids = prompt_ids(tok, body.prompt, body.chat)
             if len(ids) + body.max_tokens > m.model.context_len:
                 raise HTTPException(422, "prompt + max_tokens exceeds context_len")
             device = device_name()
@@ -671,8 +691,13 @@ def generate_stream(body: Request) -> StreamingResponse:
         path = required(checkpoint(body.run_id, body.which))
         tok = load_tokenizer()
         model = load_model(path, tok, device_name())
-        ids = prompt_ids(tok, body.prompt, body.chat)
-        if len(ids) > model.config.context_len:
+        context_len = model.config.context_len
+        ids = (
+            chat_prompt_ids(tok, body.messages, context_len, reserve=body.max_tokens)
+            if body.messages is not None
+            else prompt_ids(tok, body.prompt, body.chat)
+        )
+        if len(ids) > context_len:
             raise ValueError("prompt exceeds context_len")
         return GenerationStream(generate(model, tok, ids, body))
 
@@ -688,11 +713,16 @@ def hf_generate_stream(body: HFRequest) -> StreamingResponse:
         for name in HF_FILES[1:]:
             required(path / name)
         tok, model = load_hf_adapter(body, device_name())
+        context_len = model.config.max_position_embeddings
         # Validate before sending SSE headers, even for max_tokens=0.
-        ids = chat_ids(tok, [{"role": "user", "content": body.prompt}], True)
-        if len(ids) > model.config.max_position_embeddings:
+        ids = (
+            hf_chat_prompt_ids(tok, body.messages, context_len, reserve=body.max_tokens)
+            if body.messages is not None
+            else chat_ids(tok, [{"role": "user", "content": body.prompt}], True)
+        )
+        if len(ids) > context_len:
             raise ValueError("prompt exceeds context length")
-        return GenerationStream(stream_hf(model, tok, body.prompt, body))
+        return GenerationStream(stream_hf(model, tok, body.prompt, body, ids))
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True))

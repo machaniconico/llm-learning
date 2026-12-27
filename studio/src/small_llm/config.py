@@ -144,16 +144,51 @@ class GenerateConfig(Settings):
     repetition_penalty: float = Field(default=1, ge=1e-4)
 
 
-class ExportGenerateConfig(GenerateConfig):
+class ChatMessage(Settings):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatInput(Settings):
+    prompt: str
+    messages: list[ChatMessage] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    chat: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def allow_messages_only(cls, data):
+        if isinstance(data, dict) and data.get("messages") is not None:
+            return {"prompt": "", **data}
+        return data
+
+    @model_validator(mode="after")
+    def check_messages(self) -> Self:
+        if self.messages is None:
+            return self
+        if not self.chat:
+            raise ValueError("messages require chat mode")
+        for index, msg in enumerate(self.messages):
+            if msg.role != ("assistant" if index % 2 else "user"):
+                raise ValueError("messages must alternate starting with user")
+            msg.content.encode("utf-8")
+            if not msg.content.strip():
+                raise ValueError("messages must have nonempty content")
+        if self.messages[-1].role != "user":
+            raise ValueError("messages must end with a user message")
+        return self
+
+
+class ExportGenerateConfig(ChatInput, GenerateConfig):
     export_name: RunID
     side: Literal["exported", "fp32"] = "exported"
-    prompt: str
     chat: bool = Field(default=False, strict=True)
     max_tokens: int = Field(default=128, ge=0, le=1024, strict=True)
 
     @model_validator(mode="after")
     def check_prompt(self) -> Self:
-        if self.chat and not self.prompt.strip():
+        if self.messages is None and self.chat and not self.prompt.strip():
             raise ValueError("chat requires a nonempty prompt")
         return self
 

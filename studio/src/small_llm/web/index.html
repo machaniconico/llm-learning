@@ -442,6 +442,12 @@
             <label><input type="radio" name="mode" value="complete" checked><span>続き書き</span></label>
             <label><input type="radio" name="mode" value="chat"><span>SFT チャット</span></label>
           </fieldset>
+          <div class="history-settings">
+            <label class="check"><input type="checkbox" id="chat-history" aria-describedby="history-note" disabled>会話履歴を引き継ぐ</label>
+            <span class="hint" id="history-count" role="status">履歴 0 往復</span>
+            <p class="hint" id="history-note"></p>
+          </div>
+          <div id="generation-presets" role="group" aria-label="生成プリセット"></div>
           <div class="sliders" id="sliders"></div>
         </aside>
 

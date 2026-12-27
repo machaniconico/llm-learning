@@ -132,6 +132,131 @@ async function check(browser) {
     const box = await control.boundingBox();
     assert(box.width >= 44 && box.height >= 44);
   }
+  const presets = page.locator('#generation-presets');
+  const history = page.locator('#chat-history');
+  const historyLabel = page.locator('label').filter({ has: history });
+  const count = page.locator('#history-count');
+  await expect(history).toBeDisabled();
+  assert((await historyLabel.boundingBox()).height >= 44);
+  const presetBox = await presets.boundingBox();
+  assert((await page.locator('#sliders').boundingBox()).y - (presetBox.y + presetBox.height) >= 16);
+  await expect(history).toHaveCSS('opacity', '1');
+  await expect(history).toHaveCSS('border-top-style', 'solid');
+  await expect(count).toHaveCSS('font-size', '14px');
+  const initialTheme = await page.locator('html').getAttribute('data-theme');
+  for (const theme of [initialTheme, initialTheme === 'dark' ? 'light' : 'dark']) {
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const contrasts = await historyLabel.evaluate((label) => {
+      const luminance = (color) => color.match(/\d+/g).map((value) => {
+        const channel = Number(value) / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+      const background = luminance(getComputedStyle(label.closest('.chat-settings')).backgroundColor);
+      const checkbox = getComputedStyle(label.querySelector('input'));
+      return [getComputedStyle(label).color, getComputedStyle(document.querySelector('#history-count')).color,
+        checkbox.borderTopColor]
+        .map((color) => {
+          const foreground = luminance(color);
+          return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        });
+    });
+    assert(contrasts.every((ratio) => ratio >= 4.5), `${theme} history contrast: ${contrasts}`);
+    await page.click('#theme-toggle');
+  }
+  await expect(presets.locator('[aria-pressed=true]')).toHaveText('バランス');
+  for (const [label, values] of [
+    ['正確', ['0.20', '20', '0.85', '1.05']],
+    ['創造的', ['1.20', '100', '0.98', '1.10']],
+    ['バランス', ['0.80', '40', '0.95', '1.00']],
+  ]) {
+    const button = presets.getByRole('button', { name: label });
+    await button.click();
+    await expect(presets.locator('[aria-pressed=true]')).toHaveText(label);
+    assert((await button.boundingBox()).height >= 44);
+    for (const [i, key] of ['temperature', 'top_k', 'top_p', 'repetition_penalty'].entries()) {
+      assert.equal(Number(await page.inputValue('#s-' + key)), Number(values[i]));
+      await expect(page.locator('output[for="s-' + key + '"]')).toHaveText(values[i]);
+    }
+    await page.press('#s-temperature', 'ArrowRight');
+    await expect(presets.locator('[aria-pressed=true]')).toHaveCount(0);
+    await page.press('#s-temperature', 'ArrowLeft');
+    await fits();
+  }
+  const ask = async (prompt, endpoint = 'generate/stream') => {
+    await page.fill('#prompt', prompt);
+    const body = await submit(endpoint, '#gen-send');
+    await expect(page.locator('#gen-send')).toBeEnabled();
+    return body;
+  };
+  await page.check('#chat-mode input[value=chat]');
+  const log = page.locator('#log');
+  await expect(log).toContainText('前の会話は引き継がれません。');
+  await history.check();
+  await expect(log).toContainText('前の会話を引き継いで質問できます。');
+  await history.uncheck();
+  await expect(log).toContainText('前の会話は引き継がれません。');
+  await history.check();
+  await page.check('#compare-mode');
+  await expect(history).toBeChecked();
+  await expect(history).toBeDisabled();
+  await expect(log).toContainText('前の会話は引き継がれません。');
+  await page.uncheck('#compare-mode');
+  await expect(log).toContainText('前の会話を引き継いで質問できます。');
+  const question = { role: 'user', content: '首都は？' };
+  assert.deepEqual((await ask(question.content)).messages, [question]);
+  await expect(count).toHaveText('履歴 1 往復');
+  for (const body of [
+    'event: done\ndata: {}\n\n',
+    'event: token\ndata: {"id":3,"text":"未完","top":[]}\n\n',
+  ]) {
+    await page.route('**/generate/stream', (route) =>
+      route.fulfill({ contentType: 'text/event-stream', body }), { times: 1 });
+    await ask('空応答または切断');
+    await expect(count).toHaveText('履歴 1 往復');
+  }
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/generate/stream', async (route) => {
+    await pending;
+    await route.abort();
+  }, { times: 1 });
+  await page.fill('#prompt', '中断');
+  await submit('generate/stream', '#gen-send');
+  await expect(history).toBeDisabled();
+  await page.click('#gen-stop');
+  release();
+  await expect(history).toBeEnabled();
+  await expect(count).toHaveText('履歴 1 往復');
+  const followUp = await ask('どこ？');
+  assert.equal(followUp.prompt, 'どこ？');
+  assert.deepEqual(followUp.messages, [question, { role: 'assistant', content: '東京' },
+    { role: 'user', content: 'どこ？' }]);
+  await expect(count).toHaveText('履歴 2 往復');
+  await fits();
+  await page.click('#chat-clear');
+  await expect(count).toHaveText('履歴 0 往復');
+  assert.deepEqual((await ask(question.content)).messages, [question]);
+  await page.check('#compare-mode');
+  await expect(history).toBeDisabled();
+  await expect(count).toHaveText('履歴 0 往復');
+  await page.uncheck('#compare-mode');
+  await history.check();
+  await ask('再開');
+  await history.uncheck();
+  await expect(count).toHaveText('履歴 0 往復');
+  await history.check();
+  await ask('切替前');
+  await page.selectOption('#ckpt-select', 'hf/HF');
+  await expect(count).toHaveText('履歴 0 往復');
+  await history.check();
+  assert.deepEqual((await ask(question.content, 'hf/generate/stream')).messages, [question]);
+  await expect(count).toHaveText('履歴 1 往復');
+  await history.uncheck();
+  await page.selectOption('#ckpt-select', 'merged/latest');
+  await page.check('#chat-mode input[value=complete]');
+  await expect(history).toBeDisabled();
+  assert(!('messages' in await ask('続き')));
+  await page.click('#chat-clear');
   await page.selectOption('#ckpt-select', 'hf/HF');
   assert(!await page.isVisible('.topk'));
   await fits();
@@ -183,6 +308,8 @@ async function check(browser) {
     await page.waitForSelector('.comparison section:nth-child(2)[data-busy]');
   };
   await startComparison();
+  await expect(presets.locator('button:disabled')).toHaveCount(3);
+  assert(!('messages' in requests[0]));
   assert.equal(requests.length, 1);
   await finishFirst();
   const { run_id, which, chat, ...settings } = requests[0];

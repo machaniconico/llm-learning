@@ -641,40 +641,45 @@ canvas {
   }
 }
 @media (max-width: 790px) {
-  .tabs {
-    position: absolute;
-    top: 56px;
-    left: 0;
-    right: 0;
-    justify-content: center;
-    border-radius: 0;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .tabs button {
-    font-size: 13px;
-    min-height: 30px;
+  :root {
+    --mobile-topbar-height: 56px;
+    --mobile-track-height: 69px;
   }
   main {
-    padding: 68px 18px 32px;
+    padding: calc(var(--mobile-track-height) + 20px) 18px 32px;
+  }
+  main :is(p, .lead) {
+    line-break: strict;
+    word-break: auto-phrase;
+    text-wrap: pretty;
+  }
+  code:not(pre code) {
+    overflow-wrap: anywhere;
   }
   .brand {
     font-size: 16px;
-    margin-right: auto;
+    justify-self: start;
     gap: 5px;
   }
   .brand svg {
     width: 19px;
   }
-  .badge {
+  header .badge {
     font-size: 12px;
+    min-height: 40px;
+    padding-inline: 4px;
+    white-space: nowrap;
   }
-  .icon {
-    padding: 3px;
-    min-width: 30px;
+  header .icon {
+    min-height: 40px;
+    min-width: 38px;
   }
   header {
-    padding: 0 7px;
-    gap: 3px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) repeat(4, auto);
+    height: var(--mobile-topbar-height);
+    padding-inline: 8px;
+    gap: 5px;
   }
   .resume {
     grid-template-columns: 1fr;
@@ -704,10 +709,6 @@ canvas {
   }
   .lab {
     padding: 13px;
-  }
-  article > section,
-  .ledger {
-    scroll-margin-top: 100px;
   }
   .ledger {
     grid-template-columns: 85px 1fr;
@@ -1287,19 +1288,50 @@ main :is([data-diagram-id], [id^="capstone-"]) {
 @media (max-width: 790px) {
   .track-selector {
     position: absolute;
-    top: 56px;
+    top: var(--mobile-topbar-height);
     inset-inline: 0;
+    min-height: var(--mobile-track-height);
+    border-bottom: 1px solid var(--color-border);
     background: var(--color-recessed);
   }
   .track-selector .tabs {
-    position: static;
-    border: none;
+    gap: 4px;
   }
   .track-selector button {
+    min-height: 36px;
+    font-size: 13px;
     padding-inline: 6px;
   }
-  main {
-    padding-top: 72px;
+  .lens {
+    padding: 4px 8px 8px;
+  }
+  main
+    :is(
+      article > section,
+      .ledger,
+      .studio-bridge,
+      [data-diagram-id],
+      [id^="capstone-"],
+      section[id]
+    ),
+  main #diagram-gallery,
+  #reference-terms .terms > div[id] {
+    scroll-margin-top: calc(
+      var(--mobile-topbar-height) + var(--mobile-track-height) + 10px
+    );
+  }
+  .prerequisites > small {
+    flex-basis: 100%;
+  }
+  .prerequisites > :is(a, span) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    font-size: 14px;
   }
 }
 @media (max-width: 380px) {

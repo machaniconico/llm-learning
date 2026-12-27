@@ -1932,6 +1932,8 @@ async function checkExportChat(browser) {
       await fits();
       await row.locator('button').first().focus();
       await page.keyboard.press('Tab');
+      assert(await row.locator('button').nth(1).evaluate((el) => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'));
+      await page.keyboard.press('Tab');
       assert(await row.locator('button').last().evaluate((el) => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'));
       await page.click('#tab-chat');
     }
@@ -2160,9 +2162,210 @@ async function checkEvaluation(browser) {
   await page.close();
 }
 
+async function checkRunManagement(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const long = 'z'.repeat(80);
+  const config = { run_id: long, resume: true, source: 'base', source_which: 'best', preset: 'micro',
+    dataset: 'data/example.jsonl', max_steps: 24, seed: 0, compile: true, lr: 0.00009,
+    lora: { rank: 4, alpha: 2, dropout: 0, targets: ['attn.out'] } };
+  let rows = [
+    { run_id: 'a', has_metrics: true },
+    { run_id: long, kind: 'sft', has_metrics: true, config, loss: 0, val_reward: 0 },
+    { run_id: long.slice(2) + '-2', has_metrics: false },
+  ];
+  let exports = [{ run_id: long, export_name: long, path: 'exports/' + long, which: 'latest',
+    format: 'checkpoint', precision: 'int8', model: { context_len: 64 }, step: 1, artifact_bytes: 10 }];
+  const posts = [], deletes = [];
+  let delay, release, pendingDelete, busy = true;
+  await page.addInitScript(() => {
+    window.sources = [];
+    window.EventSource = class extends EventTarget {
+      constructor() { super(); window.sources.push(this); }
+      close() { this.closed = true; }
+    };
+  });
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const { host, pathname, search } = new URL(request.url());
+    if (host !== 'studio.test') return route.abort();
+    if (!pathname.startsWith('/api/')) return route.fulfill({
+      path: path.join(__dirname, '../src/small_llm/web', pathname === '/' ? 'index.html' : pathname),
+    });
+    if (request.method() === 'DELETE') {
+      deletes.push(pathname);
+      if (pendingDelete) return pendingDelete(route);
+      if (busy) return route.fulfill({ status: 409, json: { detail: 'GPU busy' } });
+      if (pathname === '/api/runs/' + long) rows = rows.filter((r) => r.run_id !== long);
+      if (pathname === '/api/exports/' + long) exports = [];
+      return route.fulfill({ json: { deleted: true } });
+    }
+    if (request.method() === 'POST') {
+      posts.push({ pathname, search, body: request.postDataJSON() });
+      if (posts.length === 2) return route.fulfill({
+        json: { job_id: 'copy', status: 'completed', run_id: posts[1].body.run_id },
+      });
+      return route.fulfill({ status: 409, json: { detail: 'run already exists' } });
+    }
+    if (pathname.endsWith('/metrics')) {
+      if (delay) await new Promise((resolve) => { release = resolve; });
+      return route.fulfill({ json: [{ step: pathname.includes('/a/') ? 23 : 7, loss: 0, tokens_per_second: 1, vram: 0, lr: 0 }] });
+    }
+    return route.fulfill({ json: ({
+      '/api/runs/summary': rows, '/api/runs': rows.filter((r) => r.has_metrics).map((r) => r.run_id),
+      '/api/checkpoints': rows.some((r) => r.run_id === long)
+        ? [{ run_id: long, which: 'latest', config: { context_len: 64 }, step: 1 }] : [],
+      '/api/hf/adapters': { available: true, adapters: [] }, '/api/lora/adapters': [], '/api/exports': exports,
+    })[pathname] ?? {} });
+  });
+  await page.goto('http://studio.test/#training');
+  const row = page.locator('#run-summary tbody tr').nth(1);
+  const step = page.locator('#readouts dd').first();
+  await expect(step).toHaveText('7');
+  await expect(row).toContainText('0.000');
+  const fits = async () => {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await page.locator('#run-summary button:visible, #delete-dialog button:visible, .export-actions button:visible')
+      .evaluateAll((items) => items.every((el) => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
+  };
+  await fits();
+  assert(await page.locator('#run-summary').evaluate((el) => el.scrollHeight <= el.clientHeight));
+  assert(await row.locator('button').evaluateAll((buttons) => {
+    const boxes = buttons.map((btn) => btn.getBoundingClientRect());
+    return boxes.every((box, i) => !i || box.left - boxes[i - 1].right >= 8 || box.top - boxes[i - 1].bottom >= 8);
+  }));
+  await page.click('#theme-toggle');
+  await fits();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await fits();
+  assert(await page.locator('#run-summary').evaluate((el) => {
+    const [head, body] = el.querySelectorAll('tr');
+    return [1, 2, 8].every((i) => [head, body].every((tr) => getComputedStyle(tr.cells[i]).textAlign === 'left'))
+      && body.querySelector('button').getBoundingClientRect().left - body.cells[7].getBoundingClientRect().right >= 20;
+  }));
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.locator('#run-summary tbody tr').first().getByText('表示').click();
+  await expect(step).toHaveText('23');
+  await page.waitForFunction(() => window.sources.length === 2);
+  delay = true;
+  await page.selectOption('#run-select', 'a');
+  await expect.poll(() => Boolean(release)).toBe(true);
+  delay = false;
+  await row.getByText('表示').click();
+  await page.waitForFunction(() => window.sources.length === 3);
+  release();
+  await page.evaluate(() => {
+    const [, stale, current] = window.sources;
+    current.onopen();
+    stale.onerror();
+    stale.dispatchEvent(new MessageEvent('metric', { data: '{"step":99}' }));
+  });
+  await expect(page.locator('#live')).toHaveText('ライブ更新中');
+  await page.evaluate(() => { window.sources[2].onerror(); window.sources[1].onopen(); });
+  await expect(page.locator('#live')).not.toHaveText('ライブ更新中');
+  await expect(step).toHaveText('7');
+  await row.getByText('設定コピー').click();
+  assert.deepEqual(posts, []);
+  const id = long.slice(2) + '-3';
+  assert.equal(await page.inputValue('#f-run_id'), id);
+  await page.click('#job-submit');
+  await expect(page.locator('#f-run_id')).toHaveAttribute('aria-invalid', 'true');
+  assert.equal(await page.inputValue('#f-run_id'), id);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].pathname + posts[0].search, '/api/jobs/sft?fresh=true');
+  for (const [key, value] of Object.entries({ ...config, run_id: id, resume: false })) {
+    assert.deepEqual(posts[0].body[key], value, key);
+  }
+  const resume = page.locator('#job-form [name=resume]');
+  const note = page.locator('#clone-note');
+  await expect(resume).toBeDisabled();
+  await expect(note).toBeVisible();
+  await page.fill('#f-run_id', 'retry');
+  await page.click('#job-submit');
+  await expect(resume).toBeEnabled();
+  await expect(note).toBeHidden();
+  await expect(note).toHaveText('');
+  assert.equal(posts[1].search, '?fresh=true');
+  await page.click('#advanced summary');
+  await resume.check();
+  await page.click('#job-submit');
+  await expect(page.locator('#f-run_id')).toHaveAttribute('aria-invalid', 'true');
+  assert.equal(posts[2].search, '');
+  assert.equal(posts[2].body.resume, true);
+
+  // Force a close during DELETE, even if the browser normally blocks Escape.
+  for (const status of [409, 200]) {
+    const held = new Promise((resolve) => { pendingDelete = resolve; });
+    await page.locator('#run-summary tbody tr').first().getByText('削除').click();
+    await expect(page.locator('#delete-scope')).toContainText('他の Run');
+    await page.evaluate(() => {
+      window.oldDeletion = document.querySelector('#delete-confirm').onclick();
+      document.querySelector('#delete-dialog').close();
+    });
+    const request = await held;
+    pendingDelete = null;
+    await row.getByText('削除').click();
+    await expect(page.locator('#delete-confirm')).toBeEnabled();
+    await page.locator('#delete-confirm').focus();
+    await request.fulfill({ status, json: status === 409 ? { detail: 'GPU busy' } : { deleted: true } });
+    await page.evaluate(() => window.oldDeletion);
+    await expect(page.locator('#delete-dialog')).toBeVisible();
+    await expect(page.locator('#delete-name')).toHaveText('runs/' + long + '/');
+    await expect(page.locator('#delete-error')).toHaveText('');
+    await expect(page.locator('#delete-confirm')).toBeFocused();
+    await page.click('#delete-cancel');
+  }
+
+  for (const type of ['runs', 'exports']) {
+    const run = type === 'runs';
+    if (!run) {
+      await page.click('#tab-inspector');
+      await expect(page.locator('.export-compare')).toBeDisabled();
+      await expect(page.locator('.export-chat')).toBeEnabled();
+    }
+    const trigger = (run ? row : page.locator('.export-row')).getByText('削除', { exact: true });
+    const dialog = page.locator('#delete-dialog');
+    const cancel = page.locator('#delete-cancel');
+    const submit = page.locator('#delete-confirm');
+    const count = deletes.length;
+    for (const method of ['cancel', 'escape', 'backdrop']) {
+      await trigger.click();
+      await expect(cancel).toBeFocused();
+      await expect(dialog).toContainText(type + '/' + long);
+      await fits();
+      if (method === 'cancel') await cancel.click();
+      if (method === 'escape') await page.keyboard.press('Escape');
+      if (method === 'backdrop') await page.mouse.click(2, 2);
+      await expect(dialog).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
+    assert.equal(deletes.length, count);
+    busy = true;
+    await trigger.click();
+    await submit.evaluate((el) => { el.click(); el.click(); });
+    await expect(page.locator('#delete-error')).toContainText('処理中');
+    assert.equal(deletes.length, count + 1);
+    busy = false;
+    await submit.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator(run ? '#runs-refresh' : '#export-refresh')).toBeFocused();
+    assert.deepEqual(deletes.slice(count), Array(2).fill('/api/' + type + '/' + long));
+    if (run) {
+      assert(await page.evaluate(() => window.sources[2].closed));
+      await expect(step).toHaveText('23');
+      await expect(page.locator('#run-select')).toHaveValue('a');
+    } else await expect(page.locator('.export-row')).toHaveCount(0);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
+    await checkRunManagement(browser);
     await checkEvaluation(browser);
     await checkExportChat(browser);
     await check(browser);

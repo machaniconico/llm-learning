@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ from . import kit, paths
 from .benchmark import benchmark_export
 from .config import (
     DATA,
+    PRESETS,
     RUNS,
     ChatInput,
     DataPrepareConfig,
@@ -35,6 +37,7 @@ from .config import (
     HFGenerateConfig,
     HFSFTConfig,
     KitPrepareConfig,
+    ModelConfig,
     PreferenceConfig,
     RunID,
     Settings,
@@ -48,6 +51,7 @@ from .evaluation import evaluate_model
 from .export import (
     Manifest,
     _safe,
+    delete_export,
     export_model,
     export_tokenizer,
     list_exports,
@@ -141,10 +145,10 @@ def confined(path: Path, root: Path) -> Path:
 
 
 def check_tree(path: Path, root: Path) -> None:
-    resolved = confined(path, root)
-    for entry in resolved.rglob("*"):
-        if entry.is_symlink():
-            confined(entry, root)
+    try:
+        paths.check_tree(path, root)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def require_hf() -> tuple:
@@ -256,6 +260,202 @@ def runs() -> list[str]:
     )
 
 
+TRAINING = {
+    "pretrain": TrainConfig,
+    "sft": SFTConfig,
+    "dpo": DPOConfig,
+    "grpo": GRPOConfig,
+    "hf-sft": HFSFTConfig,
+}
+
+
+def legacy_kind(state: dict) -> str | None:
+    kind = state.get("artifact_kind")
+    cfg = state["train_config"]
+    if kind:
+        return "sft" if kind == "lora" and cfg.get("lora") else kind
+    if "source" in cfg:
+        if "beta" in cfg:
+            return "dpo"
+        if "group_size" in cfg:
+            return "grpo"
+        return "sft" if "dataset" in cfg and "reference" not in cfg else None
+    if cfg.get("preset") is not None:
+        return "pretrain"
+    model = ModelConfig.model_validate(state["model_config"])
+    matches = [
+        name
+        for name, preset in PRESETS.items()
+        if preset.model_copy(update={"vocab_size": model.vocab_size}) == model
+    ]
+    if len(matches) == 1 and "batch_size" in cfg and "dataset" not in cfg:
+        cfg["preset"] = matches[0]
+        return "pretrain"
+    return None
+
+
+def restore_config(
+    directory: Path, warnings: list[str]
+) -> tuple[str | None, dict | None, str | None]:
+    for name in (
+        "run_config.json",
+        "latest.pt",
+        "best.pt",
+        "adapter.pt",
+        "adapter/studio.json",
+    ):
+        path = directory / name
+        try:
+            if path.is_symlink() or path.parent.is_symlink():
+                raise ValueError
+            if not path.is_file():
+                continue
+            paths.confined(path, RUNS)
+            if name == "run_config.json":
+                saved = json.loads(path.read_bytes())
+                if type(saved["version"]) is not int or saved["version"] != 1:
+                    raise ValueError
+                kind, raw = saved["kind"], saved["config"]
+            elif name.endswith(".pt"):
+                state = read_state(path)
+                kind, raw = legacy_kind(state), state["train_config"]
+                if kind not in TRAINING:
+                    warnings.append("学習種別を特定できません")
+                    return None, None, None
+            else:
+                base = Path(json.loads(path.read_bytes())["base"])
+                model = paths.confined(base, DATA / "hf-models")
+                if not model.is_dir():
+                    raise ValueError
+                paths.check_tree(model, DATA / "hf-models")
+                kind, raw = "hf-sft", {"model": str(model.relative_to(Path.cwd()))}
+                warnings.append("モデル以外は既定値を使用します")
+            if (
+                not isinstance(raw, dict)
+                or raw.get("run_id", directory.name) != directory.name
+            ):
+                raise ValueError
+            cfg = TRAINING[kind].model_validate(raw | {"run_id": directory.name})
+            config = cfg.model_dump(mode="json")
+            json.dumps(config, allow_nan=False, ensure_ascii=False).encode()
+            return kind, config, name
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            RecursionError,
+            OverflowError,
+            AttributeError,
+        ):
+            warnings.append(f"{name} の設定を復元できません")
+    return None, None, None
+
+
+def run_summary(directory: Path, status: str) -> dict:
+    warnings = []
+    kind, config, source = restore_config(directory, warnings)
+    path = directory / "metrics.jsonl"
+    values = dict.fromkeys(
+        ("step", "loss", "tokens_per_second", "val_loss", "val_reward")
+    )
+    has_metrics = path.is_file() and not path.is_symlink()
+    modified = directory.stat().st_mtime_ns
+    if has_metrics:
+        try:
+            modified = max(modified, path.stat().st_mtime_ns)
+            for _, row in complete_lines(path, warnings=warnings):
+                if (
+                    type(row.get("step")) is not int
+                    or row["step"] < 0
+                    or any(
+                        row.get(k) is not None and type(row[k]) not in (float, int)
+                        for k in values
+                    )
+                ):
+                    if "不正な計測行を除外しました" not in warnings:
+                        warnings.append("不正な計測行を除外しました")
+                    continue
+                for key in values:
+                    if row.get(key) is not None or not key.startswith("val_"):
+                        values[key] = row.get(key)
+        except OSError:
+            warnings.append("metrics.jsonl を読み込めません")
+    return dict(
+        run_id=directory.name,
+        status=status,
+        kind=kind,
+        config=config,
+        config_source=source,
+        has_metrics=has_metrics,
+        warnings=warnings,
+        mtime_ms=modified // 1_000_000,
+        **values,
+    )
+
+
+@app.get("/api/runs/summary")
+def summaries() -> list[dict]:
+    latest = {
+        job["run_id"]: job["status"]
+        for job in jobs.copy().values()
+        if job.get("training", True)
+    }
+    try:
+        if RUNS.is_symlink():
+            raise OSError
+        directories = sorted(RUNS.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise HTTPException(500, "cannot read runs") from exc
+    result = []
+    for directory in directories:
+        if (
+            valid_run_id(directory.name)
+            and not directory.is_symlink()
+            and directory.is_dir()
+        ):
+            try:
+                paths.confined(directory, RUNS)
+                result.append(
+                    run_summary(directory, latest.get(directory.name, "unknown"))
+                )
+            except (OSError, ValueError):
+                continue
+    return result
+
+
+def delete_artifact(name: str, *, export: bool) -> dict:
+    if not valid_run_id(name):
+        raise HTTPException(422, "invalid identifier")
+    with gpu_slot():
+        if any(
+            j["status"] == "running" and j.get("training", True) for j in jobs.values()
+        ):
+            raise HTTPException(409, "training in progress")
+        try:
+            if export:
+                delete_export(name)
+                return {"export_name": name, "deleted": True}
+            paths.delete_tree(RUNS, name)
+            return {"run_id": name, "deleted": True}
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "directory not found") from exc
+        except OSError as exc:
+            raise HTTPException(500, "cannot delete directory") from exc
+
+
+@app.delete("/api/runs/{run_id}")
+def delete_run(run_id: str) -> dict:
+    return delete_artifact(run_id, export=False)
+
+
+@app.delete("/api/exports/{export_name}")
+def remove_export(export_name: str) -> dict:
+    return delete_artifact(export_name, export=True)
+
+
 @app.get("/api/checkpoints")
 def checkpoints() -> list[dict]:
     items = []
@@ -280,11 +480,25 @@ def checkpoints() -> list[dict]:
     return items
 
 
-def complete_lines(path: Path, offset: int = 0) -> Iterator[tuple[int, dict]]:
+def complete_lines(
+    path: Path, offset: int = 0, *, warnings: list[str] | None = None
+) -> Iterator[tuple[int, dict]]:
     with path.open("rb") as f:
         f.seek(offset)
         while (line := f.readline()).endswith(b"\n"):
-            yield f.tell(), json.loads(line)
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise TypeError
+                json.dumps(row, allow_nan=False, ensure_ascii=False).encode()
+            except (TypeError, ValueError, RecursionError):
+                if (
+                    warnings is not None
+                    and "不正な計測行を除外しました" not in warnings
+                ):
+                    warnings.append("不正な計測行を除外しました")
+                continue
+            yield f.tell(), row
 
 
 @app.get("/api/runs/{run_id}/metrics")
@@ -299,11 +513,14 @@ def event(name: str, payload: dict) -> str:
 async def follow(path: Path) -> AsyncIterator[str]:
     offset = 0
     while True:
-        if path.stat().st_size < offset:
-            offset = 0
-        for position, row in complete_lines(path, offset):
-            offset = position
-            yield event("metric", row)
+        try:
+            if path.stat().st_size < offset:
+                offset = 0
+            for position, row in complete_lines(path, offset):
+                offset = position
+                yield event("metric", row)
+        except FileNotFoundError:
+            return
         await asyncio.sleep(0.1)
 
 
@@ -416,8 +633,31 @@ def merge(body: MergeRequest) -> dict:
         return {"run_id": body.run_id, "which": out.stem}
 
 
-def start(cfg: TrainConfig | SFTConfig | DPOConfig | GRPOConfig | HFSFTConfig) -> dict:
+TrainingConfig = TrainConfig | SFTConfig | DPOConfig | GRPOConfig | HFSFTConfig
+
+
+def save_config(cfg: TrainingConfig) -> None:
     output = RUNS / cfg.run_id
+    kind = next(k for k, model in TRAINING.items() if isinstance(cfg, model))
+    data = {"version": 1, "kind": kind, "config": cfg.model_dump(mode="json")}
+    with tempfile.NamedTemporaryFile(
+        dir=output, delete_on_close=False, mode="w", encoding="utf-8"
+    ) as f:
+        json.dump(data, f, allow_nan=False)
+        f.close()
+        Path(f.name).replace(output / "run_config.json")
+
+
+def start(cfg: TrainingConfig, fresh: bool = False) -> dict:
+    if fresh and cfg.resume:
+        raise HTTPException(422, "fresh and resume are incompatible")
+    output = RUNS / cfg.run_id
+    if (
+        output.is_symlink()
+        or RUNS.is_symlink()
+        or (output / "run_config.json").is_symlink()
+    ):
+        raise HTTPException(422, "unsafe run directory")
     confined(output / "metrics.jsonl", RUNS)
     confined(output / "adapter", RUNS)
     for selector in (*CHECKPOINT_SELECTORS, "adapter"):
@@ -454,36 +694,85 @@ def start(cfg: TrainConfig | SFTConfig | DPOConfig | GRPOConfig | HFSFTConfig) -
         else:
             pretrain(cfg, stop)
 
-    return launch(cfg.run_id, train)
+        if cfg.resume:
+            save_config(cfg)
+
+    return launch(cfg.run_id, train, cfg=cfg, fresh=fresh)
 
 
 def launch(
-    run_id: str, task: Callable[[threading.Event], object], *, stoppable: bool = True
+    run_id: str,
+    task: Callable[[threading.Event], object],
+    *,
+    stoppable: bool = True,
+    cfg: TrainingConfig | None = None,
+    fresh: bool = False,
 ) -> dict:
     job_id = uuid4().hex
     stop = threading.Event()
     acquire()
-    if stoppable:
-        signals[job_id] = stop
-    job = jobs[job_id] = {"job_id": job_id, "run_id": run_id, "status": "running"}
+    job = {"job_id": job_id, "run_id": run_id, "status": "running"}
+    if not stoppable:
+        job["training"] = False
+
+    output = RUNS / run_id
+    created = False
+
+    def cleanup_empty_run() -> None:
+        if not created:
+            return
+        try:
+            config = output / "run_config.json"
+            if RUNS.is_symlink() or output.is_symlink():
+                return
+            if any(entry != config for entry in output.iterdir()):
+                return
+            config.unlink(missing_ok=True)
+            output.rmdir()
+        except OSError:
+            logger.exception("Could not clean up %s", output)
 
     def worker() -> None:
         try:
+            # Keep the previous settings intact if the thread cannot start.
+            if cfg and not cfg.resume and not created:
+                save_config(cfg)
             task(stop)
             job["status"] = "stopped" if stop.is_set() else "completed"
         except Exception as exc:
             logger.exception("Job %s failed", job_id)
+            cleanup_empty_run()
             job.update(status="failed", error=str(exc))
         finally:
             signals.pop(job_id, None)
             gpu.release()
 
     try:
+        if cfg and not cfg.resume:
+            try:
+                output.mkdir(parents=True)
+                created = True
+            except FileExistsError:
+                if fresh or any(
+                    (output / n).exists()
+                    for n in ("latest.pt", "best.pt", "adapter.pt", "adapter")
+                ):
+                    raise HTTPException(409, "run already exists")
+            if created:
+                save_config(cfg)
+        if stoppable:
+            signals[job_id] = stop
+        jobs[job_id] = job
         threading.Thread(target=worker, daemon=True).start()
-    except Exception:
+    except Exception as exc:
         signals.pop(job_id, None)
         jobs.pop(job_id, None)
-        gpu.release()
+        try:
+            cleanup_empty_run()
+        finally:
+            gpu.release()
+        if isinstance(exc, OSError):
+            raise HTTPException(500, "cannot prepare run") from exc
         raise
     return job.copy()
 
@@ -516,28 +805,28 @@ def start_tokenizer(cfg: TokenizerTrainConfig) -> dict:
 
 
 @app.post("/api/jobs/pretrain")
-def start_pretrain(cfg: TrainConfig) -> dict:
-    return start(cfg)
+def start_pretrain(cfg: TrainConfig, fresh: bool = False) -> dict:
+    return start(cfg, fresh)
 
 
 @app.post("/api/jobs/sft")
-def start_sft(cfg: SFTConfig) -> dict:
-    return start(cfg)
+def start_sft(cfg: SFTConfig, fresh: bool = False) -> dict:
+    return start(cfg, fresh)
 
 
 @app.post("/api/jobs/dpo")
-def start_dpo(cfg: DPOConfig) -> dict:
-    return start(cfg)
+def start_dpo(cfg: DPOConfig, fresh: bool = False) -> dict:
+    return start(cfg, fresh)
 
 
 @app.post("/api/jobs/grpo")
-def start_grpo(cfg: GRPOConfig) -> dict:
-    return start(cfg)
+def start_grpo(cfg: GRPOConfig, fresh: bool = False) -> dict:
+    return start(cfg, fresh)
 
 
 @app.post("/api/jobs/hf-sft")
-def start_hf_sft(cfg: HFSFTConfig) -> dict:
-    return start(cfg)
+def start_hf_sft(cfg: HFSFTConfig, fresh: bool = False) -> dict:
+    return start(cfg, fresh)
 
 
 @app.get("/api/jobs/{job_id}")

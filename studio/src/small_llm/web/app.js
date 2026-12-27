@@ -75,8 +75,8 @@ const intFormat = new Intl.NumberFormat('ja-JP');
 const fmtInt = (n) => intFormat.format(n);
 const fmtCount = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : fmtInt(n));
 const fmtLoss = (n) => (Number.isFinite(n) ? n.toFixed(Math.abs(n) >= 100 ? 1 : 3) : '未計測');
-const fmtLr = (n) => (n === 0 ? '0' : n.toExponential(1));
-const fmtRate = (n) => (n >= 1000 ? fmtCount(n) : n.toFixed(n >= 100 || n === 0 ? 0 : 1));
+const fmtLr = (n) => (!Number.isFinite(n) ? '未計測' : n === 0 ? '0' : n.toExponential(1));
+const fmtRate = (n) => (!Number.isFinite(n) ? '未計測' : n >= 1000 ? fmtCount(n) : n.toFixed(n >= 100 || n === 0 ? 0 : 1));
 
 const fmtFixed = (n, digits) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 /** 非ゼロの極小割合は 0.00% に丸めない。 */
@@ -477,7 +477,7 @@ function bindGlossary() {
   filter();
 
   document.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+    if ($('#delete-dialog').open || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
     const target = event.target;
     const editing = target instanceof HTMLElement &&
       (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'));
@@ -815,11 +815,12 @@ function openStream(runId) {
   closeStream();
   const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream`);
   state.stream = source;
-  source.onopen = () => setLive('live', 'ライブ更新中');
+  source.onopen = () => { if (source === state.stream) setLive('live', 'ライブ更新中'); };
   source.addEventListener('metric', (event) => {
     if (source === state.stream) ingest(JSON.parse(event.data));
   });
   source.onerror = () => {
+    if (source !== state.stream) return;
     if (source.readyState === EventSource.CLOSED) setLive('error', 'ライブ更新が停止しました。更新ボタンで再接続できます');
     else setLive('idle', '再接続中');
   };
@@ -875,16 +876,170 @@ function showNoRuns() {
   }));
 }
 
+let summaries = [];
+let summaryRevision = 0;
+let cloneConfig = null;
+
+async function refreshSummary() {
+  const revision = ++summaryRevision;
+  const box = $('#run-summary');
+  box.setAttribute('aria-busy', 'true');
+  try {
+    const rows = await api('/api/runs/summary');
+    if (revision !== summaryRevision) return;
+    if (!Array.isArray(rows)) throw new Error('一覧の形式が不正です');
+    if (box.firstElementChild && JSON.stringify(rows) === JSON.stringify(summaries)) return;
+    const focused = document.activeElement;
+    const activeId = focused.closest('#run-summary tr')?.dataset.run;
+    const activeAction = activeId && focused.textContent;
+    summaries = rows;
+    if (!rows.length) {
+      box.textContent = '比較できる Run はありません。';
+      return;
+    }
+    const labels = ['Run ID', '種別', '状態', 'Step', 'Loss', '検証 Loss', '検証報酬', 'Tokens / 秒', '操作'];
+    const button = (label, disabled, onclick) => h('button', {
+      type: 'button', class: 'btn btn-small', disabled, onclick,
+    }, label);
+    const table = h('table', { 'aria-labelledby': 'run-summary-title' },
+      h('thead', null, h('tr', null, labels.map((label) => h('th', { scope: 'col' }, label)))),
+      h('tbody', null, rows.map((row) => {
+        const id = row.run_id;
+        const actions = h('div', { class: 'run-actions' },
+          button('表示', !row.has_metrics, () => {
+            selectRun(id);
+            $('#run-select').focus();
+            $('#run-select').scrollIntoView({ block: 'center' });
+          }),
+          button('設定コピー', !row.config, () => copyRun(row)),
+          deleteButton('runs', id));
+        const cells = [
+          h('div', null, id, (row.warnings ?? []).map((warning) => h('p', { class: 'hint' }, warning))),
+          row.config?.lora ? 'LoRA' : row.kind?.toUpperCase() ?? '不明',
+          STATUS[row.status]?.[1] ?? '不明', row.step ?? '未計測',
+          fmtLoss(row.loss), fmtLoss(row.val_loss), fmtLoss(row.val_reward),
+          fmtRate(row.tokens_per_second), actions,
+        ];
+        return h('tr', { 'data-run': id }, cells.map((value, i) => h('td', { 'data-label': labels[i] }, value)));
+      })));
+    box.replaceChildren(table);
+    if (activeId) {
+      const replacement = $$('tr button', table).find((btn) =>
+        btn.closest('tr').dataset.run === activeId && btn.textContent === activeAction && !btn.disabled);
+      (replacement ?? $('#runs-refresh')).focus({ preventScroll: true });
+    }
+  } catch {
+    if (revision === summaryRevision) box.textContent = 'Run の比較情報を取得できません。一覧を更新してください。';
+  } finally {
+    if (revision === summaryRevision) box.setAttribute('aria-busy', 'false');
+  }
+}
+
+function clearClone() {
+  cloneConfig = null;
+  $('#clone-note').hidden = true;
+  $('#clone-note').textContent = '';
+  $('#job-form').elements.resume.disabled = false;
+}
+
+function copyRun({ run_id, kind, config, config_source }) {
+  const form = $('#job-form');
+  form.reset();
+  for (const input of $$('[data-dirty]', form)) delete input.dataset.dirty;
+  cloneConfig = config;
+  form.elements.kind.value = kind;
+  form.elements.lora.checked = Boolean(config.lora);
+  syncJobKind(false);
+  const fields = { ...config, ...config.lora, run_id: nextRunId(run_id), resume: false };
+  for (const [name, value] of Object.entries(fields)) {
+    const input = form.elements[name];
+    if (!input || name === 'lora' || value == null) continue;
+    if (input.type === 'checkbox') input.checked = value;
+    else input.value = value;
+    if (input.dataset) input.dataset.dirty = '1';
+  }
+  form.elements.resume.disabled = true;
+  const note = $('#clone-note');
+  note.hidden = false;
+  note.textContent = run_id + ' の設定をコピーしました。新しい Run として開始します。'
+    + (config_source === 'adapter/studio.json' ? 'モデル以外は既定値です。' : '');
+  renderJobMethod();
+  $('#f-run_id').focus();
+  $('#f-run_id').select();
+}
+
+function deleteButton(type, name) {
+  return h('button', { type: 'button', class: 'btn btn-danger btn-small',
+    onclick: () => confirmDeletion(type, name) }, '削除');
+}
+
+let deletionSession = 0;
+
+function confirmDeletion(type, name) {
+  const session = ++deletionSession;
+  const run = type === 'runs';
+  const dialog = $('#delete-dialog');
+  const cancel = $('#delete-cancel');
+  const submit = $('#delete-confirm');
+  const error = $('#delete-error');
+  const refresh = $(run ? '#runs-refresh' : '#export-refresh');
+  const origin = document.activeElement;
+  $('#delete-title').textContent = (run ? 'Run' : 'Export') + ' を削除しますか？';
+  $('#delete-name').textContent = type + '/' + name + '/';
+  $('#delete-scope').textContent = run
+    ? '設定・計測履歴・チェックポイント・アダプターをすべて削除します。他の Run（LoRA アダプター等）が参照している場合は読み込み・マージができなくなります。書き出し済みモデルは残りますが、元の FP32 との比較はできなくなります。'
+    : 'この書き出し先のファイルをすべて削除します。元の Run は残ります。';
+  error.textContent = '';
+  submit.disabled = cancel.disabled = false;
+  submit.textContent = '削除する';
+  dialog.oncancel = (event) => { if (submit.disabled) event.preventDefault(); };
+  dialog.onclick = (event) => {
+    if (event.target === dialog && !submit.disabled) dialog.close();
+  };
+  dialog.onclose = () => { if (!dialog.open && !origin.isConnected) refresh.focus(); };
+  cancel.onclick = () => dialog.close();
+  submit.onclick = async () => {
+    if (submit.disabled || !dialog.open) return;
+    submit.disabled = cancel.disabled = true;
+    submit.textContent = '削除中';
+    error.textContent = '';
+    try {
+      await api('/api/' + type + '/' + encodeURIComponent(name), { method: 'DELETE' });
+      if (run && state.runId === name) showNoRuns();
+      if (run && state.job?.run_id === name) dismissJob();
+      await Promise.all([refreshRuns(), refreshModels()]);
+      if (session !== deletionSession || !dialog.open) return;
+      dialog.close();
+      refresh.focus();
+    } catch (err) {
+      if (session !== deletionSession || !dialog.open) return;
+      error.textContent = err.status === 409 ? '処理中です。終了後にもう一度お試しください。'
+        : '削除できませんでした。' + err.message;
+      if (err.status !== 409) await Promise.all([refreshRuns(), refreshModels()]);
+    } finally {
+      if (session === deletionSession && dialog.open) {
+        submit.disabled = cancel.disabled = false;
+        submit.textContent = '削除する';
+        cancel.focus();
+      }
+    }
+  };
+  dialog.showModal();
+  cancel.focus();
+}
+
 let runsRevision = 0;
 let runsStatus = 'loading';
 
 async function refreshRuns() {
+  const summary = refreshSummary();
   const revision = ++runsRevision;
   runsStatus = 'loading';
   syncGuideCourseControls();
   let runs;
   try {
     runs = await api('/api/runs');
+    await summary;
   } catch (error) {
     if (revision !== runsRevision) return state.runs;
     runsStatus = 'error';
@@ -1159,11 +1314,20 @@ function readJobForm() {
       body.policy_updates = atLeast('policy_updates', 1);
     }
   }
+  if (cloneConfig) {
+    body.resume = false;
+    if (kind === 'sft') {
+      body.preset = cloneConfig.preset;
+      if (body.lora && cloneConfig.lora) body.lora.targets = cloneConfig.lora.targets;
+    }
+    if (kind === 'hf-sft') body.targets = cloneConfig.targets;
+  }
   return { kind, body, errors };
 }
 
-async function startTraining(kind, body) {
-  const result = await api(`/api/jobs/${kind}`, { body });
+async function startTraining(kind, body, clone = null) {
+  const result = await api(`/api/jobs/${kind}${clone ? '?fresh=true' : ''}`, { body });
+  if (clone && clone === cloneConfig) clearClone();
   state.job = { ...result, kind, max_steps: body.max_steps, attached: false };
   saveJob();
   renderJob();
@@ -1184,9 +1348,12 @@ async function submitJob(event) {
   button.setAttribute('aria-busy', 'true');
   $('span', button).textContent = '起動中';
   try {
-    await startTraining(kind, body);
+    await startTraining(kind, body, cloneConfig);
     $('#job').scrollIntoView({ block: 'nearest' });
   } catch (error) {
+    if (error.status === 409 && error.message.includes('run already exists')) {
+      return showFieldErrors({ run_id: '使用中の Run ID です。別の ID を入力してください。' });
+    }
     const fields = error.fields ?? {};
     if (error.status === 422 && !Object.keys(fields).length) {
       if (error.message.includes('hf-models')) fields.model = error.message;
@@ -1246,9 +1413,11 @@ function bindTraining() {
   $('#table-details').addEventListener('toggle', () => { if ($('#table-details').open) renderTable(); });
   const form = $('#job-form');
   const readinessFields = new Set(['preset', 'source', 'source_which', 'reference', 'reference_which', 'model', 'dataset']);
+  form.addEventListener('reset', clearClone);
   form.addEventListener('submit', submitJob);
   form.addEventListener('input', (event) => {
     const input = event.target;
+    if (input.name === 'kind') clearClone();
     if (input.name === 'kind' || input.name === 'lora') return syncJobKind();
     input.dataset.dirty = '1';
     if (input.hasAttribute('aria-invalid')) {
@@ -1325,6 +1494,7 @@ async function refreshCheckpoints() {
   renderJobMethod();
   renderChatModels();
   syncExportActions();
+  if (key !== checkpointsKey && exportsList.length) benchmarkOptions(exportsList.map((c) => c.manifest));
   if (key === checkpointsKey) return;
   checkpointsKey = key;
   const sources = [...new Set(list.map((c) => c.run_id))];
@@ -1488,10 +1658,15 @@ function renderSliders() {
   syncPresets();
 }
 
+function missingSource(m) {
+  return !posttrainModels.pending && !posttrainModels.customError &&
+    !state.checkpoints.some((c) => c.run_id === m.run_id && c.which === m.which);
+}
+
 function comparisonModel() {
   if (!$('#compare-mode').checked) return null;
   const selected = selectedCheckpoint();
-  if (selected?.manifest) return selected;
+  if (selected?.manifest) return missingSource(selected.manifest) ? null : selected;
   return state.checkpoints.find((c) => ckptKey(c) === $('#compare-ckpt').value);
 }
 
@@ -1499,7 +1674,11 @@ function syncContextLimit() {
   const input = $('#s-max_tokens');
   const selected = selectedCheckpoint();
   const m = selected?.manifest;
-  const compare = $('#compare-mode').checked;
+  const unavailable = Boolean(m && missingSource(m));
+  const toggle = $('#compare-mode');
+  toggle.disabled = Boolean(state.gen) || unavailable;
+  if (unavailable) toggle.checked = false;
+  const compare = toggle.checked;
   $('#compare-field').hidden = !compare || Boolean(m);
   const info = $('#export-info');
   info.hidden = !m;
@@ -1511,6 +1690,7 @@ function syncContextLimit() {
     }
     info.append(h('strong', null, (compare ? 'After · ' : '') + exportLabel(m)));
     const notes = [
+      unavailable && '元のチェックポイントがないため比較できません。',
       compare && '同じ設定で順に生成。結果は抽選で変わります。',
       m.precision === 'int8' && '読み込み時に INT8 を FP32 に展開。',
       (compare || m.precision === 'int8') && 'CUDA では自動キャスト。',
@@ -1655,7 +1835,7 @@ function setGenerating(active) {
   if (currentTab() === 'guide') syncGuideControls();
   $('#gen-stop').hidden = !active;
   syncChatActions();
-  $('#compare-mode').disabled = active;
+  $('#compare-mode').disabled = active || Boolean(selectedCheckpoint()?.manifest && missingSource(selectedCheckpoint().manifest));
   $('#compare-ckpt').disabled = active || !state.checkpoints.length;
   $('#ckpt-select').disabled = active || !chatModels().length;
   $('#chat-mode').disabled = active;
@@ -1825,7 +2005,7 @@ async function generate(event) {
         errorBox.replaceChildren(notice({
           title: missingSource ? '元のチェックポイントがありません' : '元のモデルを確認できません',
           text: '元ファイルを確認し、変更があれば書き出し直してください。単体でも生成できます。',
-        }, { actions: h('button', { type: 'button', class: 'btn', onclick: () => launchExport(ckpt.manifest, false) }, 'チャットで試す') }));
+        }, { actions: h('button', { type: 'button', class: compare ? 'btn export-compare' : 'btn export-chat', onclick: () => launchExport(ckpt.manifest, false) }, 'チャットで試す') }));
       } else {
         errorBox.replaceChildren(errorNotice(error));
       }
@@ -2156,9 +2336,9 @@ function exportSummary(m) {
 function benchmarkOptions(items) {
   const select = $('#benchmark-name');
   const previous = select.value;
-  const options = items.map((m) => h('option', { value: m.export_name, disabled: m.format === 'gguf' },
+  const options = items.map((m) => h('option', { value: m.export_name, disabled: m.format === 'gguf' || missingSource(m) },
     `${m.export_name} · ${exportFormats[m.format]} ${exportLabels[m.precision]}`,
-    m.format === 'gguf' ? '（llama.cpp が必要）' : ''));
+    m.format === 'gguf' ? '（llama.cpp が必要）' : missingSource(m) ? '（元のモデルなし）' : ''));
   select.replaceChildren(...options);
   const available = options.filter((option) => !option.disabled);
   select.value = available.find((option) => option.value === previous)?.value ?? available[0]?.value ?? '';
@@ -2256,19 +2436,21 @@ function launchExport(m, compare) {
 function syncExportActions() {
   for (const [i, row] of $$('#export-history .export-row').entries()) {
     const reason = state.gen ? '生成中は起動できません。' : exportReason(exportsList[i].manifest);
-    $('.hint', row).textContent = reason;
-    for (const button of $$('button', row)) button.disabled = Boolean(reason);
+    const missing = missingSource(exportsList[i].manifest);
+    $('.hint', row).textContent = reason || (missing ? '元のチェックポイントがないため比較できません。' : '');
+    $('.export-chat', row).disabled = Boolean(reason);
+    $('.export-compare', row).disabled = Boolean(reason) || missing;
   }
 }
 
 function exportRow({ manifest: m }) {
   const action = (label, compare) => h('button', {
-    type: 'button', class: 'btn', onclick: () => launchExport(m, compare),
+    type: 'button', class: compare ? 'btn export-compare' : 'btn export-chat', onclick: () => launchExport(m, compare),
   }, label);
   return h('div', { class: 'export-row' },
     h('code', null, m.path), h('span', null, `${m.run_id} / ${m.which} / step ${fmtInt(m.step)}`),
     h('code', null, `${exportFormats[m.format]} ${exportLabels[m.precision]} · ${fmtBytes(m.artifact_bytes)}`),
-    h('div', { class: 'export-actions' }, action('チャットで試す', false), action('FP32 と比較', true), h('span', { class: 'hint' })));
+    h('div', { class: 'export-actions' }, action('チャットで試す', false), action('FP32 と比較', true), deleteButton('exports', m.export_name), h('span', { class: 'hint' })));
 }
 
 async function refreshExports() {
@@ -2987,7 +3169,7 @@ function bindInspector() {
 /** Escape: 生成中なら中断、そうでなければ表示中のタブの入力や通知を消す。学習は停止しない。 */
 function handleEscape(event) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      $('#glossary-dialog').open) return;
+      $('dialog[open]')) return;
   if (state.gen) {
     event.preventDefault();
     state.gen.abort();
@@ -3646,6 +3828,7 @@ function bindKit() {
 }
 
 function openMerge(run, target) {
+  clearClone();
   $('#job-form').elements.kind.value = 'sft';
   syncJobKind();
   selectTab('training', true);
@@ -3770,7 +3953,7 @@ function syncGuideControls() {
 }
 
 function nextRunId(baseId) {
-  const used = new Set([...state.runs, ...state.checkpoints.map((c) => c.run_id),
+  const used = new Set([...state.runs, ...summaries.map((r) => r.run_id), ...state.checkpoints.map((c) => c.run_id),
     ...posttrainModels.adapters, ...posttrainModels.hfAdapters]);
   let id = baseId;
   for (let n = 2; used.has(id); n++) {

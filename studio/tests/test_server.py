@@ -1,7 +1,9 @@
 import asyncio
+import json
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -45,7 +47,11 @@ def wait_job(job: str) -> str:
     raise AssertionError("worker failed to exit")
 
 
-def test_jobs_single_gpu_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_jobs_single_gpu_lifecycle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
     def block(cfg: TrainConfig, stop: threading.Event) -> None:
         assert stop.wait(5)
 
@@ -180,5 +186,203 @@ def test_listings_only_include_valid_run_ids(corpus: Tokenizer) -> None:
         assert checkpoints.status_code == 200
         assert {item["run_id"] for item in checkpoints.json()} == {"pretrain"}
         assert listing_client.get("/api/runs/test.v1/metrics").status_code == 422
-        invalid = listing_client.post("/api/generate/stream", json={"run_id": "test.v1"})
+        invalid = listing_client.post(
+            "/api/generate/stream", json={"run_id": "test.v1"}
+        )
         assert invalid.status_code == 422
+
+
+def test_summary_metrics_and_legacy(corpus):
+    pretrain(TrainConfig(max_steps=1), device="cpu")
+    latest = checkpoint("pretrain")
+    latest.write_bytes(b"invalid")
+    metrics = latest.with_name("metrics.jsonl")
+    metrics.write_bytes(
+        b'{"step":1,"val_loss":0,"val_reward":2}\ninvalid\n'
+        b'{"step":2,"loss":0,"val_loss":null,"tokens_per_second":0}\n'
+        b'{"step":3,"loss":NaN}\n{"step":4}'
+    )
+    model = Path("data/hf-models/local")
+    model.mkdir(parents=True)
+    adapter = Path("runs/hf/adapter")
+    adapter.mkdir(parents=True)
+    (adapter / "studio.json").write_text(json.dumps({"base": str(model.resolve())}))
+    Path("runs/bad").mkdir()
+    Path("runs/bad/adapter.pt").write_bytes(b"broken")
+    Path("runs/bad.name").mkdir()
+    bad, hf, old = client.get("/api/runs/summary").json()
+    assert bad["config"] is None and bad["warnings"]
+    assert hf["kind"] == "hf-sft" and hf["config"]["model"] == str(model)
+    assert not hf["has_metrics"] and hf["warnings"]
+    assert old["kind"] == "pretrain" and old["config_source"] == "best.pt"
+    assert old["config"]["max_steps"] == 1 and len(old["warnings"]) == 2
+    assert old["step"] == old["val_reward"] == 2
+    assert old["loss"] == old["val_loss"] == old["tokens_per_second"] == 0
+    assert client.get("/api/runs").json() == ["pretrain"]
+    assert len(client.get("/api/runs/pretrain/metrics").json()) == 2
+
+
+def test_fresh_config_and_resume(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    url = "/api/jobs/sft"
+    fresh = url + "?fresh=true"
+    body = {"run_id": "x", "lora": {"targets": ["attn.out"]}, "seed": 0}
+    config = Path("runs/x/run_config.json")
+
+    def train(cfg, stop):
+        if cfg.max_steps == 99:
+            raise ValueError
+        if not cfg.resume:
+            assert json.loads(config.read_bytes())["config"] == cfg.model_dump(
+                mode="json"
+            )
+
+    monkeypatch.setattr(server, "sft", train)
+    assert client.get("/api/runs/summary").json() == []
+    assert client.post(fresh, json=body | {"resume": True}).status_code == 422
+    job = client.post(fresh, json=body).json()
+    assert wait_job(job["job_id"]) == "completed"
+    saved = json.loads(config.read_bytes())
+    assert saved["version"] == 1 and saved["kind"] == "sft"
+    assert saved["config"]["lora"]["targets"] == ["attn.out"]
+    assert client.post(fresh, json=body | {"seed": 1}).status_code == 409
+    for steps, status in [(99, "failed"), (100, "completed")]:
+        job = client.post(url, json=body | {"resume": True, "max_steps": steps}).json()
+        assert wait_job(job["job_id"]) == status
+        (row,) = client.get("/api/runs/summary").json()
+        assert row["status"] == status and row["config"]["seed"] == 0
+        assert row["config"]["max_steps"] == (50 if steps == 99 else steps)
+    assert client.get("/api/runs").json() == []
+
+
+def test_failed_sft_releases_run_id(corpus, monkeypatch):
+    monkeypatch.setattr("small_llm.train_sft.device_name", lambda: "cpu")
+    for url in ("/api/jobs/sft", "/api/jobs/sft?fresh=true"):
+        response = client.post(url, json={"run_id": "x"})
+        assert response.status_code == 200
+        assert wait_job(response.json()["job_id"]) == "failed"
+        assert not Path("runs/x").exists()
+
+    pretrain(TrainConfig(max_steps=1), device="cpu")
+    adapter = {"run_id": "low", "max_steps": 1, "batch_size": 1, "lora": {"rank": 2}}
+    job = client.post("/api/jobs/sft", json=adapter).json()
+    assert wait_job(job["job_id"]) == "completed"
+    result = client.post("/api/lora/merge", json={"adapter_run": "low", "run_id": "x"})
+    assert result.status_code == 200
+    assert checkpoint("x").is_file()
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_failed_sft_keeps_existing_run_or_artifacts(tmp_path, monkeypatch, existing):
+    monkeypatch.chdir(tmp_path)
+    output = Path("runs/x")
+    if existing:
+        output.mkdir(parents=True)
+
+    def fail(cfg, stop):
+        if not existing:
+            (output / "metrics.jsonl").write_text("{}")
+        raise RuntimeError("training failed")
+
+    monkeypatch.setattr(server, "sft", fail)
+    job = client.post("/api/jobs/sft", json={"run_id": "x"}).json()
+    assert wait_job(job["job_id"]) == "failed"
+    assert (output / "run_config.json").is_file()
+    if not existing:
+        assert (output / "metrics.jsonl").read_text() == "{}"
+
+
+def test_launch_cleanup(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def fail(*args):
+        raise OSError
+
+    monkeypatch.setattr(threading.Thread, "start", fail)
+    with pytest.raises(server.HTTPException) as exc:
+        server.start(TrainConfig(), fresh=True)
+    assert exc.value.status_code == 500
+    assert not server.gpu.locked() and not Path("runs/pretrain").exists()
+
+
+@pytest.mark.parametrize("root", ["runs", "exports"])
+def test_delete_boundaries(tmp_path, monkeypatch, root):
+    monkeypatch.chdir(tmp_path)
+    base = Path(root)
+    url = f"/api/{root}/"
+    sibling = base / "other"
+    sibling.mkdir(parents=True)
+    marker = sibling / "keep"
+    marker.touch()
+    for invalid in ["x" * 81, "a.b", "%20", "あ", "a%5Cb"]:
+        assert client.delete(url + invalid).status_code == 422
+    for invalid in ["", "%2e%2e%2fother", "%2fother"]:
+        assert client.delete(url + invalid).status_code in (404, 405, 422)
+    for name in ("a", "x" * 80):
+        (base / name).mkdir()
+        assert client.delete(url + name).status_code == 200
+        assert client.delete(url + name).status_code == 404
+    target = base / "a"
+    target.touch()
+    assert client.delete(url + "a").status_code == 422
+    target.unlink()
+    for link in [sibling, tmp_path, tmp_path / "missing"]:
+        target.symlink_to(link.absolute())
+        assert client.delete(url + "a").status_code == 422
+        target.unlink()
+    target.mkdir()
+    for link in [sibling, tmp_path, tmp_path / "missing"]:
+        (target / "link").symlink_to(link.absolute())
+        assert client.delete(url + "a").status_code == 422
+        (target / "link").unlink()
+    base.rename("original")
+    base.symlink_to("original")
+    assert client.delete(url + "a").status_code == 422
+    assert marker.exists() and target.exists()
+
+
+def test_delete_lock_and_replacement(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    target = Path("runs/a")
+    target.mkdir(parents=True)
+    keep = Path("runs/b")
+    keep.mkdir()
+    (keep / "sentinel").touch()
+    entered, release = threading.Event(), threading.Event()
+    original = server.paths.check_tree
+
+    def pause(*args, **kwargs):
+        original(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(server.paths, "check_tree", pause)
+    with ThreadPoolExecutor(1) as pool:
+        deletion = pool.submit(client.delete, "/api/runs/a")
+        assert entered.wait(5)
+        try:
+            assert (
+                client.post(
+                    "/api/jobs/pretrain?fresh=true", json={"run_id": "a"}
+                ).status_code
+                == 409
+            )
+            assert client.delete("/api/exports/b").status_code == 409
+            target.rename("runs/original")
+            target.symlink_to("b")
+        finally:
+            release.set()
+        assert deletion.result().status_code == 422
+    assert (keep / "sentinel").exists() and not server.gpu.locked()
+
+
+def test_metrics_disappear(tmp_path):
+    async def check():
+        path = tmp_path / "metrics.jsonl"
+        path.write_text('{"step":1}\n')
+        stream = server.follow(path)
+        assert "metric" in await anext(stream)
+        path.unlink()
+        assert await asyncio.wait_for(anext(stream, None), 1) is None
+
+    asyncio.run(check())

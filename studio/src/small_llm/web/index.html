@@ -251,11 +251,16 @@
               <ol id="samples"></ol>
             </section>
           </div>
+          <section class="stack run-management" aria-labelledby="run-summary-title">
+            <h2 id="run-summary-title">Run の比較・管理</h2>
+            <div class="table-scroll" id="run-summary" role="region" aria-labelledby="run-summary-title" tabindex="0">読み込み中…</div>
+          </section>
         </div>
 
         <aside class="panel job-form" aria-labelledby="job-title">
           <h2 id="job-title">学習ジョブ</h2>
           <form id="job-form" novalidate>
+            <p class="hint" id="clone-note" role="status" hidden></p>
             <fieldset class="segmented">
               <legend class="visually-hidden">学習の種類</legend>
               <label><input type="radio" name="kind" value="pretrain" checked><span>Pretrain</span></label>
@@ -679,6 +684,20 @@
       </div>
     </section>
   </main>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-name delete-scope">
+    <div class="stack panel">
+      <h2 id="delete-title"></h2>
+      <code id="delete-name"></code>
+      <p id="delete-scope"></p>
+      <p>この操作は取り消せません。</p>
+      <p class="error" role="alert" id="delete-error"></p>
+      <div class="run-actions">
+        <button type="button" class="btn" id="delete-cancel" autofocus>キャンセル</button>
+        <button type="button" class="btn btn-danger" id="delete-confirm">削除する</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="glossary-dialog" aria-labelledby="glossary-title">
     <div class="glossary-controls">

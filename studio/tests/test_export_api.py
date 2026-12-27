@@ -640,3 +640,38 @@ def test_export_stream_load_error_retry(trained, monkeypatch):
         patch.setattr(server, "load_export_model", fail)
         assert "/private" not in rejected(500)
     assert stream().status_code == 200
+
+
+def test_delete_independent_artifacts(trained, monkeypatch):
+    assert post().status_code == 201
+    assert (
+        post(export_name="b", format="checkpoint", precision="int8").status_code == 201
+    )
+    with server.gpu_slot():
+        assert client.delete("/api/exports/a").status_code == 409
+        assert client.delete("/api/runs/pretrain").status_code == 409
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise PermissionError
+
+        fail.avoids_symlink_attacks = True
+        patch.setattr(export.shutil, "rmtree", fail)
+        assert client.delete("/api/exports/a").status_code == 500
+        assert len(client.get("/api/exports").json()) == 2
+    assert client.delete("/api/exports/a").json() == {
+        "export_name": "a",
+        "deleted": True,
+    }
+    assert trained.is_file()
+    assert client.delete("/api/runs/pretrain").json() == {
+        "run_id": "pretrain",
+        "deleted": True,
+    }
+    assert client.get("/api/runs/summary").json() == []
+    assert client.get("/api/exports").json()[0]["export_name"] == "b"
+    request = {"export_name": "b", "prompt": "a", "max_tokens": 1}
+    url = "/api/export/generate/stream"
+    assert client.post(url, json=request | {"side": "fp32"}).status_code == 404
+    monkeypatch.setattr(server, "device_name", lambda: "cpu")
+    assert client.post(url, json=request).status_code == 200

@@ -266,9 +266,9 @@ kbd {
 
 /* ---------- 用語検索 ---------- */
 
-html:has(#glossary-dialog[open]) { overflow: hidden; }
+html:has(dialog[open]) { overflow: hidden; }
 
-#glossary-dialog {
+#glossary-dialog, #delete-dialog {
   width: min(640px, calc(100% - 24px));
   max-height: min(760px, calc(100dvh - 24px));
   padding: 0;
@@ -278,7 +278,7 @@ html:has(#glossary-dialog[open]) { overflow: hidden; }
   color: var(--fg);
 }
 #glossary-dialog[open] { display: flex; flex-direction: column; }
-#glossary-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+#glossary-dialog::backdrop, #delete-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 
 .glossary-controls {
   display: grid;
@@ -542,16 +542,15 @@ th:first-child, td:first-child { text-align: left; }
 
 .job-form form { display: flex; flex-direction: column; gap: 12px; }
 .job-form .field-row { margin-bottom: 8px; }
-#job-form .segmented { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+#job-form .segmented { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
 #job-form .segmented span {
   display: grid;
   place-items: center;
   height: 100%;
   min-height: 44px;
-  padding: 4px 2px;
+  padding: 4px 0;
   font-size: 0.78rem;
   line-height: 1.25;
-  white-space: normal;
 }
 #lora-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
@@ -1287,6 +1286,7 @@ th:first-child, td:first-child { text-align: left; }
 .model-heading { justify-content: space-between; }
 .model-heading label { font-weight: 700; }
 .export-actions { grid-column: 1 / -1; }
+.export-actions .hint { flex-basis: 100%; }
 .export-actions .hint:empty, #model-status:empty { display: none; }
 #export-info { display: grid; gap: 4px; border-left: 2px solid var(--accent); padding-left: 8px; line-height: 1.4; }
 #export-info strong { color: var(--fg); }
@@ -1398,4 +1398,39 @@ th:first-child, td:first-child { text-align: left; }
     border-radius: 0 0 var(--radius-sm) var(--radius-sm);
   }
   #eval-results td > .btn { width: 100%; }
+}
+
+/* Run comparison and shared deletion confirmation */
+.run-management { margin-top: 20px; container-type: inline-size; }
+#run-summary { max-height: 32rem; }
+#run-summary:not(:has(table)) { padding: 12px; color: var(--muted); }
+#run-summary td:first-child { min-width: 10em; white-space: normal; overflow-wrap: anywhere; }
+#run-summary :is(th, td):is(:nth-child(2), :nth-child(3), :last-child) { text-align: left; }
+@container (min-width: 851px) {
+  #run-summary :is(th, td):last-child { padding-left: 22px; }
+}
+.run-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.export-actions .btn-danger { margin-inline-start: auto; }
+:root:not([data-theme="light"]) :is(#run-summary, .export-actions) .btn-danger { color: #fecaca; }
+:is(.run-actions, .export-actions) .btn:disabled {
+  opacity: 1;
+  background: var(--sunken);
+  border-color: color-mix(in srgb, var(--border), var(--muted) 40%);
+  color: var(--muted);
+}
+#delete-confirm { background: #b91c1c; border-color: #b91c1c; color: white; font-weight: 700; }
+#delete-confirm:hover:not(:disabled) { background: #991b1b; border-color: #991b1b; }
+.run-actions .btn, #runs-refresh, #export-refresh { min-height: 44px; min-width: 44px; }
+#delete-dialog { width: min(440px, calc(100% - 24px)); }
+#delete-dialog .run-actions { justify-content: flex-end; }
+#delete-dialog, #clone-note, .export-row span { overflow-wrap: anywhere; }
+#delete-error:empty { display: none; }
+@container (max-width: 850px) {
+  #run-summary { max-height: none; overflow: visible; }
+  #run-summary :is(table, tbody) { display: block; }
+  #run-summary thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  #run-summary tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; gap: 8px; border-bottom: 1px solid var(--line); }
+  #run-summary td { padding: 0; border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  #run-summary td:first-child, #run-summary td:last-child { grid-column: 1 / -1; min-width: 0; }
+  #run-summary td:not(:last-child)::before { content: attr(data-label); display: block; color: var(--muted); }
 }

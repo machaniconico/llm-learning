@@ -19,7 +19,7 @@ from torch import Tensor
 
 from .config import EXPORTS, ExportConfig, GenerateConfig, ModelConfig
 from .model import Transformer
-from .paths import confined
+from .paths import confined, delete_tree
 from .tokenizer import BOS, EOS, PAD, SPECIAL, TOKENIZER, fingerprint, load_tokenizer
 from .train_pretrain import checkpoint, file_id, read_state
 
@@ -579,6 +579,10 @@ def read_export(name: str, *, strict_files: bool = False) -> Manifest:
     ):
         raise ValueError("invalid export files or manifest")
     return m
+
+
+def delete_export(name: str) -> None:
+    delete_tree(EXPORTS, name)
 
 
 def list_exports() -> list[dict]:

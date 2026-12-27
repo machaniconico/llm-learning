@@ -16,6 +16,7 @@ import {
   readFixtureBytes,
   repoPath,
 } from "../helpers/b-num-fixtures";
+import { cleanPythonEnv } from "../helpers/python";
 
 interface Outcome {
   code: number;
@@ -29,12 +30,12 @@ function runGenerator(args: string[]): Promise<Outcome> {
   return new Promise((resolve) => {
     execFile(
       "python3",
-      ["-I", repoPath("scripts", "generate-reference.py"), ...args],
+      ["-B", "-P", repoPath("scripts", "generate-reference.py"), ...args],
       {
         cwd: repoPath("."),
         timeout: 300_000,
         maxBuffer: 32 * 1024 * 1024,
-        env: { ...process.env, PYTHONHASHSEED: "0" },
+        env: cleanPythonEnv(),
       },
       (error, stdout, stderr) => {
         const code =

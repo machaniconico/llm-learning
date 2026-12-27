@@ -888,8 +888,24 @@ figure[data-figure-id="mask"] [data-figure-label] {
   color: var(--color-ink-muted);
   font-size: 12px;
 }
-.roadmap h2 {
-  margin: 20px 0 12px;
+.roadmap .wave-launch {
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.roadmap .wave-launch h2 {
+  margin: 0;
+}
+.wave-launch button {
+  min-width: 44px;
+}
+.roadmap .wave-buttons button {
+  white-space: nowrap;
+}
+.studio-dialog {
+  overflow-y: auto;
+}
+.studio-dialog .studio-bridge {
+  margin: 8px 0 0;
 }
 @media (max-width: 1010px) {
   .roadmap .map-grid {
@@ -919,6 +935,15 @@ figure[data-figure-id="mask"] [data-figure-label] {
   }
 }
 @media (max-width: 640px) {
+  .roadmap .wave-launch {
+    margin-bottom: 8px;
+  }
+  .roadmap .wave-launch h2 {
+    font-size: 18px;
+  }
+  .roadmap .wave-buttons button {
+    padding-inline: 6px;
+  }
   .home .resume img {
     width: 25%;
   }
@@ -1277,7 +1302,7 @@ main :is([data-diagram-id], [id^="capstone-"]) {
   .roadmap .map-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas: "m3 m3" "m1 m2" "m4 m4" "m5 m6" "m8 m7";
-    gap: 14px 10px;
+    gap: 12px 10px;
   }
   .roadmap .map-grid a {
     justify-content: center;

@@ -1,10 +1,81 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { course } from "../../src/domain/curriculum/course";
 import { useTheme } from "./support";
 
 const studioUrl = "http://127.0.0.1:8765/";
 const evaluationCommand =
   "cd studio && uv run llm eval --run-id pretrain --which best";
+
+for (const viewport of [
+  { width: 375, height: 812 },
+  { width: 390, height: 844 },
+]) {
+  test(`Home opens and closes the Studio dialog at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("");
+    await expect(page.getByTestId("resume-card")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+
+    const roadmap = page.getByTestId("dag-roadmap");
+    const open = roadmap.getByRole("button", { name: "Studio 実機実験" });
+    const dialog = page.getByRole("dialog", { name: "Studio 実機実験" });
+    const bridge = page.getByRole("region", { name: "Small LLM Studio" });
+    await expect(bridge).toHaveCount(0);
+    await expect(roadmap.getByRole("heading")).toBeInViewport({ ratio: 1 });
+    for (const button of [
+      roadmap.getByRole("button", { name: "全体図" }),
+      open,
+    ]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      const bounds = await button.boundingBox();
+      expect(bounds?.width).toBeGreaterThanOrEqual(44);
+      expect(bounds?.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(viewport.width);
+
+    await open.click();
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole("region", { name: "Small LLM Studio" }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("link", { name: /^Small LLM Studio を開く/ }),
+    ).toHaveAttribute("href", studioUrl);
+    for (const { number, slug, title } of course) {
+      await expect(
+        dialog.getByRole("link", { name: `M${number} ${title}の実機実験へ` }),
+      ).toHaveAttribute(
+        "href",
+        `/llm-learning/learn/${slug}#studio-experiment`,
+      );
+    }
+    const capstone = dialog.getByRole("link", { name: "最終課題の実機実験へ" });
+    await expect(capstone).toHaveAttribute(
+      "href",
+      "/llm-learning/capstone#studio-experiment",
+    );
+    await page.setViewportSize({ ...viewport, height: 360 });
+    await capstone.scrollIntoViewIfNeeded();
+    await expect(capstone).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await page.setViewportSize(viewport);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(open).toBeFocused();
+
+    await open.press("Enter");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "閉じる" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(open).toBeFocused();
+  });
+}
 
 const routes = [
   {

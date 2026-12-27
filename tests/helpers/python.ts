@@ -3,6 +3,15 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+/** Ignore inherited Python settings while keeping hash seeding deterministic. */
+export function cleanPythonEnv(): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("PYTHON")),
+  );
+  env.PYTHONHASHSEED = "0";
+  return env;
+}
+
 export interface PythonRun {
   code: number | null;
   stdout: string;
@@ -59,7 +68,12 @@ function execPython(
     execFile(
       "python3",
       ["-B", ...args],
-      { cwd, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024 },
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 256 * 1024 * 1024,
+        env: cleanPythonEnv(),
+      },
       (error, stdout, stderr) => {
         let code: number | null = 0;
         if (error) {

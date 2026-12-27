@@ -950,15 +950,6 @@ export function Home() {
         <p role="status">進捗を読み込んでいます。</p>
       )}
       <Roadmap />
-      <StudioBridge>
-        <a
-          href={
-            pathFor(cap ? "capstone" : "learn/" + m.slug) + "#studio-experiment"
-          }
-        >
-          {cap ? "最終課題" : "M" + m.number + " " + m.title}の実機実験へ
-        </a>
-      </StudioBridge>
     </div>
   );
 }
@@ -1028,22 +1019,53 @@ function Roadmap() {
     <div data-testid="dag-roadmap" className="roadmap">
       <div className="wave-launch">
         <h2>学習ロードマップ</h2>
-        <Dialog.Root>
-          <Dialog.Trigger>全体図</Dialog.Trigger>
-          <Dialog.Portal>
-            <Dialog.Overlay className="overlay" />
-            <Dialog.Content
-              className="dialog wave-dialog"
-              aria-describedby={undefined}
-            >
-              <div className="wave-launch">
-                <Dialog.Title>LLM 全体図</Dialog.Title>
-                <Dialog.Close>閉じる</Dialog.Close>
-              </div>
-              <LlmPipelineMap />
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <div className="wave-buttons">
+          <Dialog.Root>
+            <Dialog.Trigger>全体図</Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className="overlay" />
+              <Dialog.Content
+                className="dialog wave-dialog"
+                aria-describedby={undefined}
+              >
+                <div className="wave-launch">
+                  <Dialog.Title>LLM 全体図</Dialog.Title>
+                  <Dialog.Close>閉じる</Dialog.Close>
+                </div>
+                <LlmPipelineMap />
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+          <Dialog.Root>
+            <Dialog.Trigger>Studio 実機実験</Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className="overlay" />
+              <Dialog.Content
+                className="dialog wave-dialog studio-dialog"
+                aria-modal="true"
+                aria-describedby={undefined}
+              >
+                <div className="wave-launch">
+                  <Dialog.Title>Studio 実機実験</Dialog.Title>
+                  <Dialog.Close>閉じる</Dialog.Close>
+                </div>
+                <StudioBridge>
+                  {course.map(({ id, slug, number, title }) => (
+                    <a
+                      key={id}
+                      href={pathFor("learn/" + slug) + "#studio-experiment"}
+                    >
+                      M{number} {title}の実機実験へ
+                    </a>
+                  ))}
+                  <a href={pathFor("capstone") + "#studio-experiment"}>
+                    最終課題の実機実験へ
+                  </a>
+                </StudioBridge>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        </div>
       </div>
       <div className="map-grid" ref={grid}>
         <svg className="edges" aria-hidden="true" width="100%" height="100%">

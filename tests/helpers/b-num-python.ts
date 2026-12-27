@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { repoPath, type NewSlug } from "./b-num-fixtures";
+import { cleanPythonEnv } from "./python";
 
 const run = promisify(execFile);
 
@@ -129,12 +130,12 @@ export function runHarness(
     );
     await run(
       "python3",
-      ["-I", repoPath("tests", "helpers", "b-num-harness.py"), payloadPath],
+      ["-B", "-P", repoPath("tests", "helpers", "b-num-harness.py"), payloadPath],
       {
         cwd: dir,
         maxBuffer: 64 * 1024 * 1024,
         timeout: 900_000,
-        env: { ...process.env, PYTHONHASHSEED: "0" },
+        env: cleanPythonEnv(),
       },
     );
     const parsed = reportSchema.parse(
@@ -181,16 +182,16 @@ export function failedNames(run1: HiddenRun): string[] {
   return run1.results.filter((r) => !r.passed).map((r) => r.name);
 }
 
-/** Runs a Python script file with `-I` and returns parsed JSON from stdout. */
+/** Runs Python without writing bytecode or prepending the script directory. */
 export async function runPythonJson(
   script: string,
   args: string[],
   timeoutMs: number,
 ): Promise<unknown> {
-  const { stdout } = await run("python3", ["-I", script, ...args], {
+  const { stdout } = await run("python3", ["-B", "-P", script, ...args], {
     maxBuffer: 64 * 1024 * 1024,
     timeout: timeoutMs,
-    env: { ...process.env, PYTHONHASHSEED: "0" },
+    env: cleanPythonEnv(),
   });
   const line = stdout.trim().split("\n").pop() ?? "";
   return JSON.parse(line) as unknown;

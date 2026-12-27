@@ -1467,9 +1467,12 @@ function syncContextLimit() {
       if (!m.source_sha256) info.append(h('p', null, legacyHint));
     }
     info.append(h('strong', null, (compare ? 'After · ' : '') + exportLabel(m)));
-    if (compare) info.append(h('p', null, '同じ設定で順に生成します。抽選により結果は毎回変わります。'));
-    if (m.precision === 'int8') info.append(h('p', null, 'INT8 の重みは読み込み時に FP32 に展開します。'));
-    if (compare || m.precision === 'int8') info.append(h('p', null, 'Studio は CUDA で自動キャストを使います。'));
+    const notes = [
+      compare && '同じ設定で順に生成。結果は抽選で変わります。',
+      m.precision === 'int8' && '読み込み時に INT8 を FP32 に展開。',
+      (compare || m.precision === 'int8') && 'CUDA では自動キャスト。',
+    ].filter(Boolean);
+    if (notes.length) info.append(h('p', { id: 'compare-note' }, notes.join('')));
     if (exportReason(m)) info.append(h('p', null, exportReason(m)));
   }
   syncModelStatus();
@@ -2114,7 +2117,9 @@ function benchmarkResult(data) {
     metric('生成時間', `${fmtFixed(row.generate_ms, 2)} ms`),
     metric('生成速度', row.tokens_per_second == null ? '未計測' : `${fmtFixed(row.tokens_per_second, 2)} tokens/s`),
     metric('生成トークン数', fmtInt(row.generated_tokens)),
-    h('p', null, row.text || '（表示できる文字なし）'),
+    h('div', { class: 'benchmark-text' },
+      h('strong', null, '生成テキスト'),
+      h('p', null, row.text || '（表示できる文字なし）')),
     h('details', null, h('summary', null, 'トークン ID'), h('code', null, row.token_ids.join(', '))));
   return h('div', { class: 'stack' },
     h('code', null, `${source.run_id} / ${source.which} / step ${fmtInt(source.step)} → ${data.export_name}`),
@@ -3492,9 +3497,10 @@ function renderGuideEstimate() {
   el.hidden = !course;
   if (!course) return;
   const device = String(state.env?.device ?? '').trim().toLowerCase().replace(/:\d+$/, '');
+  const nowrap = (text) => h('span', { class: 'nowrap' }, text);
   const environment = {
-    cuda: ['CUDA', '数分〜数十分', Number.isFinite(state.env?.vram) && state.env.vram > 0
-      ? `VRAM ${fmtBytes(state.env.vram)}` : 'VRAM 未取得'],
+    cuda: ['CUDA', '数分〜数十分', ['VRAM ', Number.isFinite(state.env?.vram) && state.env.vram > 0
+      ? nowrap(fmtBytes(state.env.vram)) : '未取得']],
     mps: ['MPS', '数十分以上', '共有メモリ（搭載容量は未取得）'],
     cpu: ['CPU', '数十分〜数時間以上', 'RAM（搭載容量は未取得）'],
   };
@@ -3503,10 +3509,13 @@ function renderGuideEstimate() {
   const { trainBytes } = breakdown({ ...presetConfig(course.preset), vocab_size: course.vocab });
   el.replaceChildren(
     h('strong', null, '事前学習の目安（コース既定値）'),
-    h('p', null, `${course.dataset} ${fmtInt(course.docs)} 件 / 語彙 ${fmtInt(course.vocab)} / ${course.preset} / ${fmtInt(course.max)} step / batch ${course.batch}`),
-    h('p', null, `${label} / 所要時間 ${time} / ${capacity}`,
-      time !== '未取得' && course.preset === 'small' ? '。small / 600 step は長い側が目安です。' : ''),
-    h('p', null, `学習用メモリの概算 ${fmtBytes(trainBytes)}（重み・勾配・Adam）。活性化や実行時領域が別途必要です。`),
+    h('p', null, nowrap(course.dataset), ' ', nowrap(`${fmtInt(course.docs)} 件`),
+      ` / 語彙 ${fmtInt(course.vocab)} / ${course.preset} / `, nowrap(`${fmtInt(course.max)} step`),
+      ' / ', nowrap(`batch ${course.batch}`)),
+    h('p', null, `${label} / 所要時間 ${time} / `, capacity,
+      time !== '未取得' && course.preset === 'small' ? ['。small / ', nowrap('600 step'), ' は長い側が目安です。'] : ''),
+    h('p', null, '学習用メモリの概算 ', nowrap(fmtBytes(trainBytes)),
+      '（重み・勾配・Adam）。活性化や実行時領域が別途必要です。'),
     h('p', { class: 'hint' }, '機種によって変わる未計測の目安です。ダウンロード、前処理、初回コンパイルの時間は含みません。'),
   );
 }
@@ -3527,7 +3536,11 @@ function applyGuideCourse(id, course) {
   for (const button of $$('#guide-course-buttons button')) {
     button.setAttribute('aria-pressed', String(button.dataset.guideCourse === id));
   }
-  announceReadiness($('#guide-course-status'), `${course.name}を適用しました。Run ID は ${run} です。`);
+  const status = $('#guide-course-status');
+  const message = `${course.name}を適用しました。Run ID は `;
+  if (status.textContent !== `${message}${run} です。`) {
+    status.replaceChildren(message, h('span', { class: 'nowrap' }, run), ' です。');
+  }
   renderGuideEstimate();
   showGuideStep(1);
 }

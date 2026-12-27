@@ -128,6 +128,10 @@ async function check(browser) {
   assert.equal(pre.preset, 'nano');
   for (const key of ['model', 'dataset', 'source', 'reference', 'rank', 'beta']) assert(!(key in pre));
   await page.click('#tab-chat');
+  for (const control of [page.locator('#chat-refresh'), page.locator('label').filter({ has: page.locator('#compare-mode') })]) {
+    const box = await control.boundingBox();
+    assert(box.width >= 44 && box.height >= 44);
+  }
   await page.selectOption('#ckpt-select', 'hf/HF');
   assert(!await page.isVisible('.topk'));
   await fits();
@@ -721,6 +725,9 @@ async function checkGuidePresets(browser) {
     assert.deepEqual(await fields(), values);
     await expect(steps.first()).toHaveAttribute('aria-current', 'step');
     await expect(status).toContainText(`${label}を適用しました。Run ID は ${values.at(-1)}`);
+    await expect(status).toHaveCSS('font-weight', '500');
+    await expect(status.getByText(values.at(-1), { exact: true })).toHaveCSS('white-space', 'nowrap');
+    await expect(estimate.getByText(`${values[4]} step`, { exact: true }).first()).toHaveCSS('white-space', 'nowrap');
     await expect(course(id)).toHaveAttribute('aria-pressed', 'true');
     await expect(estimate).toContainText('実行環境未確認 / 所要時間 未取得 / 搭載容量は未取得');
     assert.equal(await currentCourse(), id);
@@ -728,6 +735,7 @@ async function checkGuidePresets(browser) {
   assert.deepEqual(posts, []);
   initialEnv();
   await expect(estimate).toContainText(/CUDA.*数分〜数十分.*VRAM 8.00 GiB/);
+  await expect(estimate.getByText('8.00 GiB', { exact: true })).toHaveCSS('white-space', 'nowrap');
   await page.click('#tab-tokenizer');
   await expect(area).toHaveValue('Once upon a time');
   await area.fill('A manual draft');
@@ -1281,6 +1289,9 @@ async function checkExport(browser) {
   for (const text of ['25.0%', '差分は 1', '27.0%', '0.99998000', '125.00 tokens/s', '未計測', '<img src=x>']) {
     assert((await output.textContent()).includes(text), text);
   }
+  const generated = output.locator('.benchmark-pair section .benchmark-text');
+  await expect(generated.locator('strong')).toHaveText(['生成テキスト', '生成テキスト']);
+  await expect(generated.locator('p')).toHaveText(Array(2).fill('<img src=x>' + 'x'.repeat(500)));
   const summary = output.locator('summary').first();
   await summary.focus();
   await summary.press('Enter');
@@ -1400,6 +1411,21 @@ async function checkMethodReadiness(browser) {
   await guideType(/未マージ LoRA/);
   assert.equal(await source.inputValue(), 'adapter-only/adapter');
   assert.deepEqual(await badges(), ['要マージ', '要マージ', '要マージ', '要マージ', '対象外']);
+  const cautionBadge = matrix.locator('.method-badge[data-state=caution]').first();
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') await page.click('#theme-toggle');
+    const ratio = await cautionBadge.evaluate((badge) => {
+      const { color, backgroundColor } = getComputedStyle(badge);
+      const luminance = (value) => value.match(/\d+/g).map((part) => {
+        const channel = Number(part) / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      }).reduce((sum, channel, i) => sum + channel * [0.2126, 0.7152, 0.0722][i], 0);
+      const values = [luminance(color), luminance(backgroundColor)];
+      return (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05);
+    });
+    assert(ratio >= 4.5, `${theme} caution badge contrast: ${ratio}`);
+  }
+  await page.click('#theme-toggle');
   assert.match(await matrix.textContent(), /元モデルと辞書/);
   assert(await page.isDisabled('[data-method=lora]'));
   await page.click('#guide-merge');
@@ -1692,6 +1718,7 @@ async function checkExportChat(browser) {
   assert.deepEqual(await select.locator('optgroup').evaluateAll((a) => a.map((g) => g.label)),
     ['チェックポイント', 'HF LoRA アダプター', '書き出し済みモデル']);
   assert(await select.locator('[value="export:gg"]').isDisabled());
+  await expect(select.locator('option[value="export:base"]')).toHaveText('base · Studio INT8');
   assert.match(await select.textContent(), /Studio で推論不可/);
   assert.equal(await page.locator('#insp-ckpt option[value^="export:"]').count(), 0);
   await prompt.fill('下書き');
@@ -1744,6 +1771,7 @@ async function checkExportChat(browser) {
   await page.check('#compare-mode');
   assert(!await page.isVisible('#compare-ckpt'));
   assert.match(await page.innerText('#export-info'), /旧書き出し/);
+  await expect(page.locator('#compare-note')).toHaveText('同じ設定で順に生成。結果は抽選で変わります。CUDA では自動キャスト。');
   const latest = page.locator('.comparison').last();
   const wait = async () => {
     await failure('wait');
@@ -1849,6 +1877,7 @@ async function checkExportChat(browser) {
     await check(browser);
     await checkGuide(browser);
     await checkGuideRegressions(browser);
+    await checkGuidePresets(browser);
     await checkExport(browser);
     await checkKit(browser);
     await checkMethodReadiness(browser);

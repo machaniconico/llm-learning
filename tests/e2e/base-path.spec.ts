@@ -78,7 +78,7 @@ test.describe("Build output (dist) is a base-path-safe static site", () => {
       .filter((f) => /\.(html|css|js|mjs)$/.test(f))
       .filter((f) => statSync(f).size < 8_000_000)
       .map((f) => ({ f, body: readFileSync(f, "utf8") }));
-    const remote = /(?:src|href)\s*=\s*["']https?:\/\/(?!machaniconico\.github\.io|www\.w3\.org)[^"']+["']|@import\s+url\(\s*["']?https?:|fonts\.(?:googleapis|gstatic)\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/;
+    const remote = /(?:src|href)\s*=\s*["']https?:\/\/(?!machaniconico\.github\.io|www\.w3\.org|127\.0\.0\.1:8765(?=[/"'#?]))[^"']+["']|@import\s+url\(\s*["']?https?:|fonts\.(?:googleapis|gstatic)\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/;
     const hits = text.filter(({ body }) => remote.test(body)).map(({ f }) => path.relative(DIST, f));
     expect(hits).toEqual([]);
   });

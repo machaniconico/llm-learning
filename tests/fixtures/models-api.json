@@ -1,0 +1,26 @@
+{
+  "openRouter": {
+    "data": [
+      {
+        "id": "lab/base:free",
+        "created": 1700000000,
+        "hugging_face_id": "Lab/Base",
+        "pricing": { "prompt": "0", "completion": "-1" }
+      },
+      {
+        "id": "lab/base",
+        "name": "Base\u2014LLM",
+        "context_length": 4096,
+        "is_open_weight": true,
+        "hugging_face_id": "Lab/Base",
+        "pricing": { "prompt": "1e-15", "completion": "0.002" },
+        "architecture": { "input_modalities": ["text"] }
+      },
+      { "id": "lab/other" }
+    ]
+  },
+  "huggingFace": [
+    { "id": "Lab/Trend", "tags": ["chat"], "likes": 0 },
+    { "id": "Lab/Base", "downloads": 42, "createdAt": "2025-01-01T00:00:00Z" }
+  ]
+}

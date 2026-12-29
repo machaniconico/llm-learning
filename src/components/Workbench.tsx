@@ -506,6 +506,12 @@ function SearchBox({
   const chapter = (s: string) =>
     pathFor(s === "mini-capstone" ? "capstone" : "learn/" + s);
   const entries = [
+    {
+      group: "資料",
+      title: "モデル図鑑・LLM モデル比較",
+      href: pathFor("models"),
+      local: false,
+    },
     ...course.map((m) => ({
       group: "教材",
       title: "M" + m.number + " · " + m.title + " " + m.en,

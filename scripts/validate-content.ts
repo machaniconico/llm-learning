@@ -5,6 +5,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import katex from "katex";
 import { full, read, ids, json, modules, root } from "./validate-dag";
+import { parseCatalogJson } from "../src/domain/models/schema";
+try {
+  parseCatalogJson(read("models/catalog.json"), ids);
+} catch (error) {
+  throw Error("models/catalog.json", { cause: error });
+}
 const s = z.string().trim().min(1),
   en = s.regex(/[A-Za-z]/),
   moduleId = s.refine((id) => ids.has(id)),

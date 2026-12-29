@@ -1,0 +1,19 @@
+---
+import Layout from "../layouts/WorkbenchLayout.astro"
+import ModelCatalog from "../components/ModelCatalog"
+import catalogRaw from "../content/models/catalog.json?raw"
+import {parseCatalogJson} from "../domain/models/schema"
+import {assemble} from "../domain/models/catalog"
+import "../styles/model-catalog.css"
+
+const catalog = parseCatalogJson(catalogRaw)
+const updatedAt = catalog.snapshot?.updatedAt
+---
+<Layout title="モデル図鑑">
+  <div class="model-catalog">
+    <div class="eyebrow">Reference　/　LLM Models</div>
+    <h1>モデル図鑑</h1>
+    <div class="muted">OpenRouter · Hugging Face　<span>取得日時 {updatedAt ? <time datetime={updatedAt}>{updatedAt.slice(0,16).replace("T"," ")} UTC</time> : "未取得"}</span></div>
+    <ModelCatalog client:load models={assemble(catalog)} />
+  </div>
+</Layout>

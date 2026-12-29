@@ -10,6 +10,7 @@
     "lint": "eslint src scripts runner tests",
     "typecheck": "astro check && tsc --noEmit",
     "content:validate": "tsx scripts/validate-content.ts",
+    "models:update": "tsx scripts/update-models.ts",
     "curriculum:validate": "tsx scripts/validate-dag.ts",
     "test:unit": "vitest run tests/unit",
     "test:numerical": "vitest run tests/numerical",

@@ -1003,6 +1003,34 @@ th:first-child, td:first-child { text-align: left; }
   .wire::before, .tap::before, .tap::after { background: CanvasText; }
 }
 
+#adapter-comparison { container-type: inline-size; margin-top: 20px; }
+#adapter-summary { margin-top: 8px; max-height: none; }
+#adapter-summary:not(:has(table)) { padding: 12px; color: var(--muted); font-size: 0.875rem; }
+#adapter-summary :is(th, td) { text-align: left; }
+#adapter-summary :is(th, td):is(:first-child, :nth-child(3)) {
+  white-space: normal; overflow-wrap: anywhere;
+}
+#adapter-summary td:is(:nth-child(2), :nth-child(4), :nth-child(5)) { font-variant-numeric: tabular-nums; }
+#adapter-summary .btn { font-family: var(--sans); font-size: 0.875rem; }
+#adapter-summary .btn, #merge-form :is(button, input, select) { min-height: 44px; min-width: 44px; }
+#merge-status { overflow-wrap: anywhere; }
+#merge-status .btn { width: 100%; margin-top: 8px; white-space: normal; }
+@container (max-width: 680px) {
+  #adapter-summary :is(table, tbody) { display: block; }
+  #adapter-summary thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  #adapter-summary tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding: 12px; }
+  #adapter-summary tr + tr { border-top: 1px solid var(--line); }
+  #adapter-summary td { padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  #adapter-summary td:first-child, #adapter-summary td:last-child { grid-column: 1 / -1; }
+  #adapter-summary td:not(:last-child)::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--fg);
+    font-family: var(--sans);
+    font-weight: 600;
+  }
+  #adapter-summary .btn { width: 100%; white-space: normal; }
+}
 #merge-form { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 #merge-status { font-size: 0.85rem; }
 #merge-status:empty { display: none; }

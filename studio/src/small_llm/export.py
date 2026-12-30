@@ -387,7 +387,7 @@ def _metadata(c: ModelConfig, w: Weights, tok: Tokenizer, cfg: ExportConfig) -> 
         "general.architecture": "llama",
         "general.name": cfg.export_name,
         "general.alignment": 32,
-        "general.file_type": {"f32": 0, "f16": 1, "q8_0": 7}[cfg.precision],
+        "general.file_type": {"f32": 0, "f16": 1, "q8_0": 7, "q4_0": 2}[cfg.precision],
         "llama.context_length": c.context_len,
         "llama.embedding_length": c.d_model,
         "llama.block_count": c.n_layers,
@@ -409,7 +409,7 @@ def _metadata(c: ModelConfig, w: Weights, tok: Tokenizer, cfg: ExportConfig) -> 
         "tokenizer.ggml.add_eos_token": False,
         "tokenizer.ggml.add_space_prefix": False,
     }
-    if cfg.precision == "q8_0":
+    if cfg.precision in ("q8_0", "q4_0"):
         meta["general.quantization_version"] = 2
     return meta
 
@@ -444,6 +444,22 @@ def _q8(x: Tensor) -> tuple[np.ndarray, Tensor]:
     return raw, (q * stored.float()).reshape_as(x)
 
 
+def _q4(x: Tensor) -> tuple[np.ndarray, Tensor]:
+    blocks = x.reshape(-1, 32)
+    peak = blocks.gather(1, blocks.abs().argmax(1, keepdim=True))
+    d = peak / -8.0
+    stored = _cast(d, "f16")
+    zero = stored == 0
+    stored.masked_fill_(zero, 0)
+    q = (blocks / d.masked_fill(zero, 1) + 8.5).floor().clamp_(0, 15)
+    q.masked_fill_(zero, 8)
+    codes = q.to(torch.uint8)
+    raw = np.empty((len(blocks), 18), dtype=np.uint8)
+    raw[:, :2] = stored.numpy().astype("<f2", copy=False).view(np.uint8)
+    raw[:, 2:] = (codes[:, :16] | (codes[:, 16:] << 4)).numpy()
+    return raw, ((q - 8) * stored.float()).reshape_as(x)
+
+
 def _gguf(
     path: Path,
     c: ModelConfig,
@@ -461,10 +477,19 @@ def _gguf(
         offset = 0
         layout = []
         for name, x, heads in tensors:
-            kind = {"f32": 0, "f16": 1, "q8_0": 8}[cfg.precision] if x.ndim == 2 else 0
-            if kind == 8 and x.size(1) % 32:
-                raise ValueError("Q8_0 requires row width divisible by 32")
-            size = x.numel() // 32 * 34 if kind == 8 else x.numel() * (2 if kind else 4)
+            kind = (
+                {"f32": 0, "f16": 1, "q4_0": 2, "q8_0": 8}[cfg.precision]
+                if x.ndim == 2
+                else 0
+            )
+            if kind in (2, 8):
+                if x.size(1) % 32:
+                    raise ValueError(
+                        f"{cfg.precision.upper()} requires row width divisible by 32"
+                    )
+                size = x.numel() // 32 * (18 if kind == 2 else 34)
+            else:
+                size = x.numel() * (2 if kind else 4)
             f.write(
                 _string(name)
                 + struct.pack(
@@ -482,7 +507,9 @@ def _gguf(
                     .swapaxes(1, 2)
                     .reshape_as(x)
                 )
-            if kind == 8:
+            if kind == 2:
+                raw, restored = _q4(y)
+            elif kind == 8:
                 raw, restored = _q8(y)
             else:
                 cast = _cast(y, "f16" if kind else "f32")

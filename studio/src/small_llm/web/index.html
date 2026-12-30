@@ -454,6 +454,10 @@
             <div id="job-error" tabindex="-1" aria-live="assertive"></div>
             <button type="submit" class="btn btn-primary btn-block" id="job-submit"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>学習を開始</span></button>
           </form>
+          <section id="adapter-comparison" data-for="sft" aria-labelledby="adapter-title" hidden>
+            <h3 id="adapter-title">LoRA アダプタ比較</h3>
+            <div id="adapter-summary" class="table-scroll">読み込み中…</div>
+          </section>
           <form id="merge-form" data-for="sft" aria-labelledby="merge-title" hidden>
             <h3 id="merge-title">LoRA マージ</h3>
             <label class="field"><span>アダプターの Run</span>

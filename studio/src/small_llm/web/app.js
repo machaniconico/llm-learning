@@ -1570,6 +1570,7 @@ function syncJobKind(updateMethod = true) {
   const kind = jobKind();
   const preference = kind === 'dpo' || kind === 'grpo';
   for (const el of $$('.job-form [data-for]')) el.hidden = !el.dataset.for.split(' ').includes(kind);
+  if (kind === 'sft' && !posttrainModels.pending) refreshAdapterSummary();
   $('#lora-fields').hidden = !(kind === 'hf-sft' || (kind === 'sft' && $('#job-form').elements.lora.checked));
   const defaults = {
     run_id: kind, source: preference ? 'sft' : 'pretrain',
@@ -1732,6 +1733,64 @@ async function submitJob(event) {
   }
 }
 
+let adapterRevision = 0;
+
+async function refreshAdapterSummary() {
+  const revision = ++adapterRevision;
+  const box = $('#adapter-summary');
+  if ($('#adapter-comparison').hidden) return;
+  if (posttrainModels.adapterError) {
+    box.textContent = 'Run 一覧を更新してください。';
+    return;
+  }
+  const columns = ['Run ID', 'Rank / Alpha', '対象層', 'サイズ', '最終 Loss', '操作'];
+  try {
+    const rows = await api('/api/lora/adapters/summary');
+    if (revision !== adapterRevision) return;
+    if (!rows.length) {
+      box.textContent = '保存済みの LoRA アダプタはありません。';
+      return;
+    }
+    const body = rows.map((row) => {
+      const choose = h('button', {
+        type: 'button', class: 'btn', 'aria-label': `マージ元に設定 ${row.run_id}`,
+        disabled: !posttrainModels.adapters.includes(row.run_id),
+        onclick: () => {
+          $('#adapter-run').value = row.run_id;
+          $('#adapter-run').focus();
+        },
+      }, 'マージ元に設定');
+      const cells = [row.run_id, `${row.rank ?? '?'} / ${row.alpha ?? '?'}`,
+        row.targets?.join(', ') ?? '不明', row.adapter_bytes == null ? '不明' : fmtBytes(row.adapter_bytes),
+        fmtLoss(row.final_loss), choose];
+      return h('tr', null, cells.map((cell, i) => h('td', { 'data-label': columns[i] }, cell)));
+    });
+    box.replaceChildren(h('table', { 'aria-labelledby': 'adapter-title' },
+      h('thead', null, h('tr', null, columns.map((label) => h('th', { scope: 'col' }, label)))),
+      h('tbody', null, body)));
+  } catch {
+    if (revision === adapterRevision) box.replaceChildren('比較を取得できません。 ',
+      h('button', { class: 'btn', type: 'button', onclick: refreshAdapterSummary }, '再試行'));
+  }
+}
+
+function exportMerged(merged) {
+  const source = $('#export-ckpt');
+  const key = ckptKey(merged);
+  if (source.matches(':disabled') || !Array.from(source.options).some((option) => option.value === key)) {
+    announce('書き出し元を選択できません。一覧を更新して再試行してください。');
+    return;
+  }
+  source.value = key;
+  exportEdited = false;
+  $('#export-format').value = 'gguf';
+  exportOptions();
+  $('#export-precision').value = 'q4_0';
+  $('#export-precision').dispatchEvent(new Event('change'));
+  openGuideTool('export');
+  $('#export-precision').focus({ preventScroll: true });
+}
+
 async function submitMerge(event) {
   event.preventDefault();
   const button = $('#merge-form button');
@@ -1743,9 +1802,11 @@ async function submitMerge(event) {
   status.textContent = 'マージ中';
   output.removeAttribute('aria-invalid');
   try {
-    await api('/api/lora/merge', { body });
-    status.textContent = `${body.run_id} / latest を保存しました。Playground で選択できます。`;
+    const merged = await api('/api/lora/merge', { body });
+    status.textContent = `${merged.run_id} / ${merged.which} を保存しました。Playground で選択できます。`;
     await refreshCheckpoints();
+    status.append(h('button', { type: 'button', class: 'btn', onclick: () => exportMerged(merged) },
+      'このマージ済みをエクスポート'));
   } catch (error) {
     status.replaceChildren(errorNotice(error));
     if (error.status === 422 && /output run exists|run_id/.test(error.message)) {
@@ -1851,6 +1912,7 @@ async function refreshCheckpoints() {
     hfAdapters: hf.value?.adapters ?? posttrainModels.hfAdapters,
   });
   renderAdapters(posttrainModels.adapters, posttrainModels.adapterError);
+  refreshAdapterSummary();
   const list = custom.value ?? state.checkpoints.filter((c) => c.which !== 'HF');
   exportSources(list, custom.reason);
   for (const hint of $$('.hf-hint')) {
@@ -2654,8 +2716,8 @@ function bindTokenizer() {
 
 /* ================= 量子化・エクスポート ================= */
 
-const exportPrecisions = { gguf: ['f16', 'f32', 'q8_0'], hf: ['f16', 'f32', 'bf16'], checkpoint: ['int8'] };
-const exportLabels = { f16: 'FP16', f32: 'FP32', q8_0: 'Q8_0', bf16: 'BF16', int8: 'INT8' };
+const exportPrecisions = { gguf: ['f16', 'f32', 'q8_0', 'q4_0'], hf: ['f16', 'f32', 'bf16'], checkpoint: ['int8'] };
+const exportLabels = { f16: 'FP16', f32: 'FP32', q8_0: 'Q8_0', q4_0: 'Q4_0', bf16: 'BF16', int8: 'INT8' };
 const exportFormats = { gguf: 'GGUF', hf: 'Hugging Face', checkpoint: 'Studio' };
 let exportEdited = false;
 let exportRequest = 0;

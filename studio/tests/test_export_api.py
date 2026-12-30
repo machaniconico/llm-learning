@@ -69,6 +69,18 @@ def test_routes(trained):
     assert export.list_exports() == []
 
 
+def test_q4_export(trained):
+    q4 = post(precision="q4_0")
+    q8 = post(precision="q8_0", export_name="q8")
+    assert q4.status_code == q8.status_code == 201
+    assert q4.json()["export_weight_bytes"] < q8.json()["export_weight_bytes"]
+    assert q4.json()["cosine_similarity"] > 0.98
+    for fmt in ("hf", "checkpoint"):
+        assert (
+            post(format=fmt, precision="q4_0", export_name="invalid").status_code == 422
+        )
+
+
 def test_cli(trained):
     args = [
         "export",

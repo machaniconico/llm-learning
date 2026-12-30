@@ -248,7 +248,7 @@ class HFGenerateConfig(GenerateConfig):
 
 EXPORTS = Path("exports")
 ExportFormat = Literal["gguf", "hf", "checkpoint"]
-ExportPrecision = Literal["f32", "f16", "bf16", "q8_0", "int8"]
+ExportPrecision = Literal["f32", "f16", "bf16", "q8_0", "q4_0", "int8"]
 
 
 class ExportConfig(Settings):
@@ -261,7 +261,7 @@ class ExportConfig(Settings):
     @model_validator(mode="after")
     def compatible(self) -> Self:
         supported = {
-            "gguf": ("f32", "f16", "q8_0"),
+            "gguf": ("f32", "f16", "q8_0", "q4_0"),
             "hf": ("f32", "f16", "bf16"),
             "checkpoint": ("int8",),
         }

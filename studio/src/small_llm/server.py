@@ -542,6 +542,65 @@ def lora_adapters() -> list[str]:
     )
 
 
+def adapter_summary(path: Path) -> dict:
+    directory = path.parent
+    summary = dict.fromkeys(
+        (
+            "rank",
+            "alpha",
+            "dropout",
+            "targets",
+            "param_count",
+            "base_source",
+            "final_loss",
+            "best_val_loss",
+        )
+    )
+    summary.update(run_id=directory.name, adapter_bytes=path.stat().st_size)
+    try:
+        state = read_state(path)
+        weights = state["model"]
+        if (
+            isinstance(weights, dict)
+            and weights
+            and all(isinstance(v, torch.Tensor) for v in weights.values())
+        ):
+            summary["param_count"] = sum(v.numel() for v in weights.values())
+        cfg = SFTConfig.model_validate(state["train_config"]).model_dump(mode="json")
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        _, cfg, _ = restore_config(directory, [])
+    if cfg and cfg.get("lora"):
+        summary.update(cfg["lora"], base_source=cfg["source"])
+
+    try:
+        metrics = _safe(directory / "metrics.jsonl")
+        paths.confined(metrics, RUNS)
+        if metrics.is_file():
+            for _, row in complete_lines(metrics):
+                if type(row.get("loss")) in (float, int):
+                    summary["final_loss"] = row["loss"]
+                val = row.get("val_loss")
+                best = summary["best_val_loss"]
+                if type(val) in (float, int) and (best is None or val < best):
+                    summary["best_val_loss"] = val
+    except (OSError, ValueError):
+        pass
+    return summary
+
+
+@app.get("/api/lora/adapters/summary")
+def lora_adapter_summaries() -> list[dict]:
+    results = []
+    for run_id in lora_adapters():
+        try:
+            path = _safe(checkpoint(run_id, "adapter"))
+            paths.confined(path, RUNS)
+            results.append(adapter_summary(path))
+        except (OSError, ValueError):
+            continue
+    return results
+
+
 @app.get("/api/models/radar")
 def radar(
     refresh: bool = False,

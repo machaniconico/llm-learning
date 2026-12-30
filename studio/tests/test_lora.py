@@ -3,7 +3,9 @@ from threading import Event
 
 import pytest
 import torch
+from fastapi.testclient import TestClient
 
+from small_llm import server
 from small_llm import train_pretrain as training
 from small_llm.config import (
     DPOConfig,
@@ -332,3 +334,45 @@ def test_stop_before_first_evaluation(method, monkeypatch):
     assert not checkpoint(cfg.run_id, "best").exists()
     run(cfg.model_copy(update={"resume": True}), device="cpu")
     assert read_state(path)["step"] == 2
+
+
+def test_adapter_summary(base):
+    client = TestClient(server.app)
+    url = "/api/lora/adapters/summary"
+    assert client.get(url).json() == []
+    lora = LoRAConfig(rank=2, alpha=4, dropout=0.1, targets=("attn.qkv",))
+    sft(SFTConfig(lora=lora, max_steps=1), device="cpu")
+    path = checkpoint("sft", "adapter")
+    (path.parent / "metrics.jsonl").write_text(
+        '{"loss":3,"val_loss":2}\nbad\n{"loss":1,"val_loss":3}\n'
+    )
+    (path.parent / "run_config.json").write_text("broken")
+    assert client.get("/api/lora/adapters").json() == ["sft"]
+    assert client.get(url).json() == [
+        dict(
+            run_id="sft",
+            **lora.model_dump(mode="json"),
+            base_source="pretrain",
+            adapter_bytes=path.stat().st_size,
+            param_count=sum(v.numel() for v in read_state(path)["model"].values()),
+            final_loss=1,
+            best_val_loss=2,
+        )
+    ]
+
+
+def test_damaged_adapter_summary(corpus):
+    path = checkpoint("broken", "adapter")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"bad")
+    (path.parent / "run_config.json").write_text("{")
+    external = path.parent.parent / "other.jsonl"
+    external.write_text('{"loss":99}\n')
+    (path.parent / "metrics.jsonl").symlink_to(external.absolute())
+    path.parent.with_name("link").symlink_to(path.parent.absolute())
+    rows = TestClient(server.app).get("/api/lora/adapters/summary").json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.pop("run_id") == "broken"
+    assert row.pop("adapter_bytes") == 3
+    assert all(value is None for value in row.values())

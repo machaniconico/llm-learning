@@ -79,7 +79,7 @@ def convert(fmt, precision):
     assert m["step"] == 17 and m["artifact_bytes"] == sum(
         p.stat().st_size for p in path.iterdir() if p.name != "manifest.json"
     )
-    assert 0.999 < m["cosine_similarity"] <= 1
+    assert (0.98 if precision == "q4_0" else 0.999) < m["cosine_similarity"] <= 1
     return path, m
 
 
@@ -117,7 +117,9 @@ def parse_gguf(path):
         assert not offset % 32 and start + offset == (pos + 31) // 32 * 32
         assert not any(raw[pos : start + offset])
         size = int(np.prod(dims))
-        length = size * {0: 4, 1: 2, 8: 34}[kind] // (32 if kind == 8 else 1)
+        length = (
+            size * {0: 4, 1: 2, 2: 18, 8: 34}[kind] // (32 if kind in (2, 8) else 1)
+        )
         pos = start + offset + length
         tensors[name] = (dims, kind, raw[start + offset : pos])
     assert len(raw) == pos
@@ -171,6 +173,29 @@ def test_gguf(corpus, tied, precision):
             )
 
 
+def test_q4_gguf(corpus):
+    _, model = source()
+    path, m = convert("gguf", "q4_0")
+    meta, data = parse_gguf(path / "model.gguf")
+    assert meta["general.file_type"] == 2
+    assert meta["general.quantization_version"] == 2
+    assert m["export_weight_bytes"] == sum(len(raw) for _, _, raw in data.values())
+    for dims, kind, raw in data.values():
+        if len(dims) == 2:
+            assert kind == 2 and len(raw) == np.prod(dims) // 32 * 18
+        else:
+            assert kind == 0
+    emb = data["token_embd.weight"][2]
+    assert emb[:18] == emb[36:54] == bytes(2) + bytes([0x88]) * 16
+    blocks = np.frombuffer(emb, dtype=[("scale", "<f2"), ("packed", "u1", 16)])
+    packed = blocks["packed"]
+    codes = np.concatenate([packed & 15, packed >> 4], axis=1)
+    restored = (codes.astype(float) - 8) * blocks["scale"][:, None]
+    expected = model.embed.weight.detach().numpy()
+    np.testing.assert_allclose(restored[3:], expected[3:], atol=0.015)
+    assert restored[1, 0] == 127
+
+
 def test_list_gguf_with_modelfile(corpus):
     source()
     path, manifest = convert("gguf", "f16")
@@ -178,10 +203,11 @@ def test_list_gguf_with_modelfile(corpus):
     assert list_exports() == [manifest]
 
 
-def test_width(corpus):
+@pytest.mark.parametrize("precision", ["q8_0", "q4_0"])
+def test_width(corpus, precision):
     source(width=24)
     with pytest.raises(ValueError, match="32"):
-        convert("gguf", "q8_0")
+        convert("gguf", precision)
 
 
 @pytest.mark.parametrize("tied", [True, False])
@@ -268,7 +294,8 @@ def test_merged(corpus):
 
 
 @pytest.mark.parametrize("tiny", [0.0, 1e-10, 0.12345])
-def test_q8_stored_scale_metrics(corpus, tiny):
+@pytest.mark.parametrize("precision", ["q8_0", "q4_0"])
+def test_stored_scale_metrics(corpus, tiny, precision):
     source()
     path = checkpoint("base", "best")
     state = torch.load(path, weights_only=True)
@@ -282,12 +309,14 @@ def test_q8_stored_scale_metrics(corpus, tiny):
             which="best",
             export_name="result",
             format="gguf",
-            precision="q8_0",
+            precision=precision,
         )
     )
     folder = Path(manifest["path"])
     _, data = parse_gguf(folder / "model.gguf")
     scale, value = struct.unpack_from("<eb", data["token_embd.weight"][2])
+    if precision == "q4_0":
+        value = (value & 15) - 8
     assert manifest["max_abs_diff"] == abs(float(np.float32(tiny)) - scale * value)
     assert manifest["cosine_similarity"] == (0.0 if tiny == 1e-10 else 1.0)
 

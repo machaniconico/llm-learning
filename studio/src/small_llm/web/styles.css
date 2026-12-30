@@ -1679,3 +1679,37 @@ th:first-child, td:first-child { text-align: left; }
   .radar-filters .field:first-child { flex-basis: 100%; }
   .radar-filters :is(input, select) { font-size: 1rem; }
 }
+
+/* GGUF launch guide */
+#ollama-guide {
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  scroll-margin-top: 88px;
+  font-size: 0.925rem;
+}
+.ollama-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ollama-heading h3 { min-width: 0; }
+.ollama-heading button { margin-inline-start: auto; }
+#ollama-guide h4 { margin: 6px 0 0; }
+#ollama-guide pre {
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+#ollama-guide :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; font: 0.875rem/1.65 var(--mono); }
+#ollama-guide ul { padding-inline-start: 1.3em; list-style: disc; color: var(--muted); }
+#ollama-guide li + li { margin-top: 6px; }
+
+.radar-download:disabled { opacity: 1; color: var(--muted); background: var(--sunken); }
+.radar-progress { display: grid; gap: 6px; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.radar-progress progress { width: 100%; height: 14px; accent-color: var(--accent); }
+.radar-feedback { min-width: 0; }
+.radar-feedback .notice .btn { margin-top: 8px; }
+#panel-radar .radar-badges .badge { color: var(--fg); }
+@media (min-width: 1081px) {
+  .radar-row { grid-template-columns: minmax(0, 1fr) minmax(280px, 30%) minmax(0, 44%); }
+  .radar-actions { justify-content: end; }
+}

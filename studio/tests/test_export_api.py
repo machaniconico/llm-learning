@@ -687,3 +687,19 @@ def test_delete_independent_artifacts(trained, monkeypatch):
     assert client.post(url, json=request | {"side": "fp32"}).status_code == 404
     monkeypatch.setattr(server, "device_name", lambda: "cpu")
     assert client.post(url, json=request).status_code == 200
+
+
+def test_ollama_api(trained):
+    url = "/api/exports/{}/ollama"
+    assert client.get(url.format("missing")).status_code == 404
+    assert client.get(url.format("bad.name")).status_code == 400
+    assert post(precision="q4_0").status_code == 201
+    response = client.get(url.format("a"))
+    assert response.status_code == 200
+    assert response.json() == export.build_ollama_guide(
+        export.read_export("a", strict_files=True)
+    )
+    (EXPORTS / "a/Modelfile").touch()
+    assert client.get(url.format("a")).status_code == 200
+    assert post(export_name="b", format="hf").status_code == 201
+    assert client.get(url.format("b")).status_code == 400

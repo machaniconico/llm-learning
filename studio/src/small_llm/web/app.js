@@ -343,7 +343,69 @@ function useRadarModel(item) {
   model.focus();
 }
 
+let radarJob = null;
+let radarTimer;
+let radarPolling = false;
+
+function downloadProgress(job) {
+  const count = (value, total, format) => format(value) + (total == null ? '' : ' / ' + format(total));
+  const pct = job.progress_pct;
+  return h('div', { class: 'radar-progress' },
+    h('progress', { max: 100, value: pct, 'aria-label': job.model_id + ' のダウンロード' }),
+    h('span', null, [
+      job.message, pct == null ? null : pct + '%',
+      count(job.downloaded_files, job.total_files, fmtInt) + ' ファイル',
+      count(job.downloaded_bytes, job.total_bytes, fmtBytes),
+    ].filter(Boolean).join(' · ')));
+}
+
+function scheduleRadarPoll() {
+  clearTimeout(radarTimer);
+  if (radarJob?.status === 'running' && radarJob.job_id && !radarPolling) {
+    radarTimer = setTimeout(() => updateDownload(radarJob.model_id), 800);
+  }
+}
+
+async function updateDownload(modelId, start = false) {
+  if (start) {
+    if (radarJob?.status === 'running') return;
+    radarJob = { model_id: modelId, status: 'running', message: '準備中', downloaded_files: 0, downloaded_bytes: 0 };
+    renderRadar();
+    $('#radar-results .radar-progress')?.parentElement.focus({ preventScroll: true });
+  }
+  radarPolling = true;
+  try {
+    radarJob = start
+      ? await api('/api/models/radar/download', { body: { model_id: modelId } })
+      : await api('/api/models/radar/downloads/' + encodeURIComponent(radarJob.job_id));
+  } catch (error) {
+    radarJob = { model_id: modelId, status: 'failed', error: error.message,
+      message: start ? 'ダウンロードを開始できません' : '進捗を取得できません' };
+  } finally {
+    radarPolling = false;
+  }
+  if (radarJob.status === 'running') {
+    $('#radar-results .radar-progress')?.replaceWith(downloadProgress(radarJob));
+    scheduleRadarPoll();
+    return;
+  }
+  clearTimeout(radarTimer);
+  const item = radarItems?.find((entry) => entry.id === modelId);
+  if (item && radarJob.status === 'completed') item.local_ready = true;
+  const focused = document.activeElement === $('#radar-results .radar-progress')?.parentElement;
+  renderRadar();
+  if (focused) $('#radar-results .radar-feedback .notice')?.parentElement.focus({ preventScroll: true });
+  announce(modelId + ' ' + radarJob.message);
+}
+
 function radarRow(item) {
+  const job = radarJob?.model_id === item.id ? radarJob : null;
+  const result = h('div', { class: 'radar-feedback', tabindex: '-1', role: job?.status === 'failed' ? 'alert' : 'status' });
+  const setup = () => h('button', { type: 'button', class: 'btn', onclick: () => useRadarModel(item) }, 'HF SFT に設定');
+  if (job?.status === 'running') result.append(downloadProgress(job));
+  if (job?.status === 'completed') result.append(notice({ title: job.message, text: item.local_dir },
+    { error: false, actions: setup() }));
+  if (job?.status === 'failed') result.append(notice({ title: job.message, text: job.error }));
   const feedback = h('div', { class: 'radar-feedback', role: 'status' });
   async function copy() {
     try {
@@ -368,9 +430,13 @@ function radarRow(item) {
         item.local_ready && badge('ローカル配置済み'))),
     h('dl', null, metric('トレンド', item.trending_score), metric('DL', item.downloads), metric('いいね', item.likes)),
     h('div', { class: 'radar-actions' },
-      h('button', { type: 'button', class: 'btn', onclick: () => useRadarModel(item) }, 'HF SFT に設定'),
+      h('button', {
+        type: 'button', class: 'btn radar-download', disabled: item.local_ready || radarJob?.status === 'running',
+        onclick: () => updateDownload(item.id, true),
+      }, item.local_ready ? '配置済み' : job?.status === 'running' ? '取得中' : 'ダウンロード'),
+      job?.status !== 'completed' && setup(),
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: copy }, icon('copy'), '取得コマンドをコピー')),
-    feedback);
+    result, feedback);
 }
 
 // Keep filtering interactive even when a Hub refresh has timed out.
@@ -406,6 +472,8 @@ async function loadRadar(refresh = false) {
   button.disabled = true;
   const results = $('#radar-results');
   const warning = $('#radar-warning');
+  clearTimeout(radarTimer);
+  if (radarJob?.status !== 'running') radarJob = null;
   radarItems = null;
   results.setAttribute('aria-busy', 'true');
   results.replaceChildren();
@@ -414,6 +482,10 @@ async function loadRadar(refresh = false) {
   try {
     const data = await api('/api/models/radar?refresh=' + refresh);
     radarItems = data.items;
+    if (radarJob) {
+      const item = radarItems.find((entry) => entry.id === radarJob.model_id);
+      if (item) item.local_ready = radarJob.status === 'completed';
+    }
     $('#radar-updated').textContent = '最終更新 ' + new Date(data.updated_at).toLocaleString('ja-JP');
     if (data.warning || data.cached) {
       warning.hidden = false;
@@ -434,6 +506,7 @@ async function loadRadar(refresh = false) {
   } finally {
     results.removeAttribute('aria-busy');
     button.disabled = false;
+    scheduleRadarPoll();
   }
 }
 
@@ -2881,6 +2954,68 @@ function syncExportActions() {
   }
 }
 
+async function openOllamaGuide(name, trigger) {
+  const panel = $('#ollama-guide');
+  const close = () => {
+    panel.hidden = true;
+    panel.replaceChildren();
+    trigger.focus();
+  };
+  const closeButton = h('button', { type: 'button', class: 'btn', onclick: close }, '閉じる');
+  const header = h('div', { class: 'ollama-heading' }, h('h3', null, 'Ollama ガイド'), closeButton);
+  panel.onkeydown = (event) => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      close();
+    }
+  };
+  panel.replaceChildren(header, h('p', { role: 'status' }, 'ガイドを読み込み中…'));
+  panel.hidden = false;
+  closeButton.focus();
+  panel.scrollIntoView({ block: 'start' });
+  try {
+    const guide = await api('/api/exports/' + encodeURIComponent(name) + '/ollama');
+    if (!panel.contains(header)) return;
+    header.firstChild.textContent = 'Ollama · ' + guide.model_tag;
+    closeButton.before(h('span', { class: 'badge' }, guide.precision.toUpperCase()));
+    const code = h('code', null, guide.modelfile);
+    const feedback = h('span', { role: 'status' });
+    async function copy() {
+      try {
+        await navigator.clipboard.writeText(guide.modelfile);
+        feedback.textContent = 'Modelfile をコピーしました';
+      } catch {
+        getSelection().selectAllChildren(code);
+        feedback.textContent = '選択した内容を手動でコピーしてください。';
+      }
+    }
+    function download() {
+      const href = URL.createObjectURL(new Blob([guide.modelfile], { type: 'application/octet-stream' }));
+      h('a', { href, download: 'Modelfile' }).click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    }
+    const { cd, create, run, show } = guide.commands;
+    panel.lastChild.remove();
+    panel.append(
+      h('h4', null, '1. Modelfile を保存'),
+      h('p', null, '次の内容を ', h('code', null, guide.gguf_path), ' と同じフォルダーに Modelfile という名前で保存します。'),
+      h('pre', null, code),
+      h('div', { class: 'export-actions' },
+        h('button', { type: 'button', class: 'btn', onclick: copy }, icon('copy'), 'Modelfile をコピー'),
+        h('button', { type: 'button', class: 'btn', onclick: download }, 'Modelfile をダウンロード'), feedback),
+      h('h4', null, '2. モデルを登録'),
+      h('p', null, 'Ollama を起動し、ターミナルで順に実行します。'),
+      commandList([cd, create]),
+      h('h4', null, '3. テスト起動'),
+      commandList([run]),
+      h('p', null, 'プロンプトに「こんにちは」と入力します。/bye で終了後、次のコマンドで設定を確認できます。'),
+      commandList([show]),
+      h('ul', null, guide.notes.map((note) => h('li', null, note))));
+  } catch (error) {
+    if (panel.contains(header)) panel.lastChild.replaceWith(errorNotice(error));
+  }
+}
+
 function exportRow({ manifest: m }) {
   const action = (label, compare) => h('button', {
     type: 'button', class: compare ? 'btn export-compare' : 'btn export-chat', onclick: () => launchExport(m, compare),
@@ -2888,7 +3023,12 @@ function exportRow({ manifest: m }) {
   return h('div', { class: 'export-row' },
     h('code', null, m.path), h('span', null, `${m.run_id} / ${m.which} / step ${fmtInt(m.step)}`),
     h('code', null, `${exportFormats[m.format]} ${exportLabels[m.precision]} · ${fmtBytes(m.artifact_bytes)}`),
-    h('div', { class: 'export-actions' }, action('チャットで試す', false), action('FP32 と比較', true), deleteButton('exports', m.export_name), h('span', { class: 'hint' })));
+    h('div', { class: 'export-actions' }, action('チャットで試す', false), action('FP32 と比較', true),
+      m.format === 'gguf' && h('button', {
+        type: 'button', class: 'btn', 'aria-controls': 'ollama-guide',
+        onclick: (event) => openOllamaGuide(m.export_name, event.currentTarget),
+      }, 'Ollama ガイド'),
+      deleteButton('exports', m.export_name), h('span', { class: 'hint' })));
 }
 
 async function refreshExports() {
@@ -2905,6 +3045,8 @@ async function refreshExports() {
     exportStatus = items.length ? 'ready' : 'empty';
     const key = JSON.stringify(items);
     if (key === exportsKey && history.childElementCount) return;
+    $('#ollama-guide').hidden = true;
+    $('#ollama-guide').replaceChildren();
     exportsKey = key;
     exportsList = items.map((manifest) => ({ kind: 'export', manifest, config: manifest.model }));
     benchmarkOptions(items);

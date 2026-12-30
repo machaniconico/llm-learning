@@ -52,6 +52,7 @@ from .evaluation import evaluate_model
 from .export import (
     Manifest,
     _safe,
+    build_ollama_guide,
     delete_export,
     export_model,
     export_tokenizer,
@@ -199,6 +200,17 @@ def listed_artifact(path: Path) -> bool:
     except HTTPException:
         return False
     return True
+
+
+@app.get("/api/exports/{export_name}/ollama")
+def ollama_guide(export_name: str) -> dict:
+    try:
+        RUN_ID_ADAPTER.validate_python(export_name)
+        return build_ollama_guide(read_export(export_name, strict_files=False))
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "export not found") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/exports")
@@ -599,6 +611,35 @@ def lora_adapter_summaries() -> list[dict]:
         except (OSError, ValueError):
             continue
     return results
+
+
+class RadarDownloadRequest(Settings):
+    model_id: str
+
+
+radar_downloads = model_radar.DownloadManager()
+
+
+@app.post("/api/models/radar/download", status_code=202)
+def radar_download(body: RadarDownloadRequest) -> dict:
+    try:
+        require_hf()
+    except HTTPException as exc:
+        raise HTTPException(422, exc.detail) from exc
+    try:
+        return radar_downloads.start(body.model_id, Path.cwd())
+    except (ImportError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/models/radar/downloads/{job_id}")
+def radar_progress(job_id: str) -> dict:
+    job = radar_downloads.get(job_id)
+    if job is None:
+        raise HTTPException(404, "download not found")
+    return job
 
 
 @app.get("/api/models/radar")

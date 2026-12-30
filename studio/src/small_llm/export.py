@@ -3,6 +3,8 @@
 import errno
 import json
 import math
+import re
+import shlex
 import shutil
 import struct
 import tempfile
@@ -606,6 +608,45 @@ def read_export(name: str, *, strict_files: bool = False) -> Manifest:
     ):
         raise ValueError("invalid export files or manifest")
     return m
+
+
+def build_ollama_guide(manifest: Manifest) -> dict:
+    if manifest.format != "gguf":
+        raise ValueError("Ollama requires a GGUF export")
+    directory = _safe(EXPORTS / manifest.export_name).absolute()
+    tag = re.sub(r"[^a-z0-9._-]+", "-", manifest.export_name.lower())
+    tag = re.sub("-+", "-", tag).rstrip("._-")
+    if not tag or not tag[0].isalnum():
+        tag = "small-llm-" + (tag.lstrip("._-") or "model")
+    quoted = shlex.quote(tag)
+    return {
+        "export_name": manifest.export_name,
+        "format": manifest.format,
+        "precision": manifest.precision,
+        "model_tag": tag,
+        "gguf_path": str(directory / "model.gguf"),
+        "export_dir": str(directory),
+        "modelfile": (
+            "# 書き出し先で model.gguf と同じディレクトリに置く場合の相対パスです。\n"
+            "FROM ./model.gguf\n"
+            f"PARAMETER num_ctx {manifest.model.context_len}\n"
+            "PARAMETER temperature 0.7\n"
+            "PARAMETER top_p 0.9\n"
+            'PARAMETER stop "<|end|>"\n'
+            "SYSTEM あなたは Small LLM Studio で学習した言語モデルです。日本語で簡潔に答えてください。\n"
+        ),
+        "commands": {
+            "cd": f"cd {shlex.quote(str(directory))}",
+            "create": f"ollama create {quoted} -f Modelfile",
+            "run": f"ollama run {quoted}",
+            "show": f"ollama show {quoted}",
+        },
+        "notes": [
+            "Q4_0 は容量重視の 4 ビット、Q8_0 は精度を保ちやすい 8 ビット、F16 は 16 ビット浮動小数点形式です。",
+            "独自アーキテクチャやトークナイザーは Ollama のバージョンによって読み込めない場合があります。",
+            "試した後は Modelfile を書き出し先から移動してください。追加ファイルがあると厳密な検証に失敗します。",
+        ],
+    }
 
 
 def delete_export(name: str) -> None:

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shlex
 import struct
 from pathlib import Path
 
@@ -16,7 +17,13 @@ from small_llm.config import (
     SFTConfig,
     TrainConfig,
 )
-from small_llm.export import export_model, list_exports, load_int8_checkpoint
+from small_llm.export import (
+    build_ollama_guide,
+    export_model,
+    list_exports,
+    load_int8_checkpoint,
+    read_export,
+)
 from small_llm.lora import merge_adapter_run
 from small_llm.model import Transformer
 from small_llm.tokenizer import SPECIAL, TOKENIZER, fingerprint, train_tokenizer
@@ -435,3 +442,29 @@ def test_export_sampling_and_utf8(corpus, monkeypatch):
         assert "".join(p["text"] for p in parts) == "東�"
         assert parts[-1] == {"id": None, "text": "�", "top": []}
         assert parts[0]["top"][0]["token"] == corpus.id_to_token(ids[0])
+
+
+@pytest.mark.parametrize("precision", ["q4_0", "q8_0", "f16"])
+def test_ollama_guide(corpus, precision):
+    source()
+    path, _ = convert("gguf", precision)
+    manifest = read_export("result", strict_files=True)
+    guide = build_ollama_guide(manifest)
+    assert read_export("result", strict_files=True) == manifest
+    assert guide["precision"] == precision
+    assert Path(guide["gguf_path"]) == path.absolute() / "model.gguf"
+    assert shlex.split(guide["commands"]["cd"]) == ["cd", str(path.absolute())]
+    assert guide["commands"]["create"] == "ollama create result -f Modelfile"
+    assert guide["commands"]["run"] == "ollama run result"
+    assert guide["commands"]["show"] == "ollama show result"
+    for line in [
+        "FROM ./model.gguf",
+        "PARAMETER num_ctx 64",
+        "PARAMETER temperature 0.7",
+        "PARAMETER top_p 0.9",
+        'PARAMETER stop "<|end|>"',
+        "SYSTEM ",
+    ]:
+        assert line in guide["modelfile"]
+    renamed = manifest.model_copy(update={"export_name": "_My---LLM-"})
+    assert build_ollama_guide(renamed)["model_tag"] == "small-llm-my-llm"

@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request as HTTPRequest
 from starlette.types import Receive, Scope, Send
 
-from . import datasets, kit, paths
+from . import datasets, kit, model_radar, paths
 from .benchmark import benchmark_export
 from .config import (
     DATA,
@@ -540,6 +540,27 @@ def lora_adapters() -> list[str]:
         for path in RUNS.glob("*/adapter.pt")
         if listed_artifact(path) and path.is_file()
     )
+
+
+@app.get("/api/models/radar")
+def radar(
+    refresh: bool = False,
+    query: str = "",
+    lightweight_only: bool = False,
+    sort: model_radar.Sort = "trending",
+) -> dict:
+    try:
+        return model_radar.get_radar(
+            Path.cwd(),
+            refresh=refresh,
+            query=query,
+            lightweight_only=lightweight_only,
+            sort=sort,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @app.get("/api/hf/adapters")

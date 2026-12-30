@@ -68,12 +68,41 @@
     <button type="button" role="tab" id="tab-tokenizer" aria-controls="panel-tokenizer" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-token"/></svg>Tokenizer Lab</button>
     <button type="button" role="tab" id="tab-inspector" aria-controls="panel-inspector" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Model Inspector</button>
     <button type="button" role="tab" id="tab-guide" aria-controls="panel-guide" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>0から構築</button>
+    <button type="button" role="tab" id="tab-radar" aria-controls="panel-radar" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Model Radar</button>
   </nav>
 
   <div class="offline" id="offline" hidden></div>
 
   <main id="main" tabindex="-1">
     <noscript><p class="notice notice-error">この画面の操作には JavaScript が必要です。</p></noscript>
+
+    <section role="tabpanel" id="panel-radar" aria-labelledby="tab-radar" class="panel stack" hidden>
+      <div class="radar-head">
+        <div>
+          <h2>最新モデル・レーダー</h2>
+          <p>Hugging Face Hub / テキスト生成のトレンド上位 30 件</p>
+          <p id="radar-updated"></p>
+        </div>
+        <button type="button" class="btn btn-primary" id="radar-refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>最新を取得</button>
+      </div>
+      <div id="radar-warning" role="status" hidden></div>
+      <div class="radar-filters">
+        <label class="field"><span>モデルを検索</span>
+          <input type="search" id="radar-query" placeholder="モデル名、ID、タグ" spellcheck="false">
+        </label>
+        <label class="check"><input type="checkbox" id="radar-light">軽量候補のみ（≤3.5B）</label>
+        <label class="field"><span>並び替え</span>
+          <select id="radar-sort">
+            <option value="trending">トレンド順</option>
+            <option value="likes">いいね順</option>
+            <option value="downloads">DL 順</option>
+            <option value="params">サイズ昇順</option>
+          </select>
+        </label>
+      </div>
+      <p id="radar-status" role="status"></p>
+      <div id="radar-results"></div>
+    </section>
 
     <section role="tabpanel" id="panel-guide" aria-labelledby="tab-guide" hidden>
       <section class="panel stack guide-courses" aria-labelledby="guide-courses-title">
@@ -318,6 +347,7 @@
                 <input id="f-model" name="model" value="data/hf-models/qwen2.5-0.5b-instruct" spellcheck="false">
                 <small class="error" id="e-model"></small>
               </label>
+              <div id="radar-setup" role="status"></div>
               <label class="field" for="f-max_length"><span>最大系列長</span>
                 <input id="f-max_length" name="max_length" type="number" min="1" step="1" value="512">
                 <small class="error" id="e-max_length"></small>

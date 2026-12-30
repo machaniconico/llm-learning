@@ -4,7 +4,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const TABS = ['training', 'chat', 'tokenizer', 'inspector', 'guide'];
+const TABS = ['training', 'chat', 'tokenizer', 'inspector', 'guide', 'radar'];
 const RUN_ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const FALLBACK_VRAM = 32 * 1024 ** 3;
 
@@ -293,6 +293,7 @@ function selectTab(name, focus = false, { keepCheckpoints = false } = {}) {
     $(`#panel-${id}`).hidden = !active;
     if (active && focus) tab.focus();
   }
+  if (name === 'radar') loadRadar();
   if (name === 'tokenizer') initializeTokenizer();
   else pauseBpe();
   if (name === 'guide' || name === 'training') refreshGuide();
@@ -317,6 +318,131 @@ function bindTabs() {
     const name = location.hash.slice(1);
     if (TABS.includes(name)) selectTab(name);
   });
+}
+
+/* ================= Model Radar ================= */
+
+let radarItems = null;
+
+function useRadarModel(item) {
+  selectTab('training');
+  const form = $('#job-form');
+  clearClone();
+  form.elements.kind.value = 'hf-sft';
+  syncJobKind();
+  const model = $('#f-model');
+  model.value = item.local_dir;
+  model.dispatchEvent(new Event('input', { bubbles: true }));
+  if (!item.local_ready) {
+    $('#radar-setup').replaceChildren(notice({
+      title: 'ベースモデルが未配置です',
+      text: '学習前に studio/ で次のコマンドを実行してください。',
+      commands: [item.download_command],
+    }, { error: false }));
+  }
+  model.focus();
+}
+
+function radarRow(item) {
+  const feedback = h('div', { class: 'radar-feedback', role: 'status' });
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(item.download_command);
+      feedback.textContent = '取得コマンドをコピーしました';
+    } catch {
+      const code = h('code', { tabindex: '0' }, item.download_command);
+      feedback.replaceChildren('コピーできませんでした。次のコマンドを手動でコピーしてください。', code);
+      code.focus();
+      getSelection().selectAllChildren(code);
+    }
+  }
+  const metric = (label, value) => h('div', null, h('dt', null, label), h('dd', null, fmtInt(value)));
+  const badge = (text) => h('span', { class: 'badge' }, text);
+  return h('li', { class: 'radar-row' },
+    h('div', null,
+      h('h3', null, item.name),
+      h('code', null, item.id),
+      h('div', { class: 'radar-badges' },
+        badge(item.estimated_params_b == null ? 'サイズ不明' : '推定 ' + item.estimated_params_b + 'B'),
+        item.lightweight_candidate && badge('軽量候補'),
+        item.local_ready && badge('ローカル配置済み'))),
+    h('dl', null, metric('トレンド', item.trending_score), metric('DL', item.downloads), metric('いいね', item.likes)),
+    h('div', { class: 'radar-actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => useRadarModel(item) }, 'HF SFT に設定'),
+      h('button', { type: 'button', class: 'btn btn-quiet', onclick: copy }, icon('copy'), '取得コマンドをコピー')),
+    feedback);
+}
+
+// Keep filtering interactive even when a Hub refresh has timed out.
+function renderRadar() {
+  if (!radarItems) return;
+  const query = $('#radar-query').value.trim().toLowerCase();
+  const light = $('#radar-light').checked;
+  const sort = $('#radar-sort').value;
+  const items = radarItems.filter((item) => (!light || item.lightweight_candidate) &&
+    [item.id, ...item.tags].some((text) => text.toLowerCase().includes(query)));
+  const key = sort === 'trending' ? 'trending_score' : sort;
+  items.sort((a, b) => sort === 'params'
+    ? (a.estimated_params_b ?? Infinity) - (b.estimated_params_b ?? Infinity)
+    : b[key] - a[key]);
+  $('#radar-status').textContent = items.length + ' 件 / 全 ' + radarItems.length + ' 件';
+  function reset() {
+    $('#radar-query').value = '';
+    $('#radar-light').checked = false;
+    $('#radar-sort').value = 'trending';
+    $('#radar-query').focus();
+    renderRadar();
+  }
+  $('#radar-results').replaceChildren(items.length
+    ? h('ul', null, items.map(radarRow))
+    : emptyState('該当するモデルがありません', '', {
+      actions: h('button', { type: 'button', class: 'btn', onclick: reset }, '絞り込みをリセット'),
+    }));
+}
+
+async function loadRadar(refresh = false) {
+  const button = $('#radar-refresh');
+  if (button.disabled) return;
+  button.disabled = true;
+  const results = $('#radar-results');
+  const warning = $('#radar-warning');
+  radarItems = null;
+  results.setAttribute('aria-busy', 'true');
+  results.replaceChildren();
+  warning.hidden = true;
+  $('#radar-status').textContent = 'モデル一覧を取得中…';
+  try {
+    const data = await api('/api/models/radar?refresh=' + refresh);
+    radarItems = data.items;
+    $('#radar-updated').textContent = '最終更新 ' + new Date(data.updated_at).toLocaleString('ja-JP');
+    if (data.warning || data.cached) {
+      warning.hidden = false;
+      warning.replaceChildren(notice({
+        title: data.stale ? 'オフラインのため前回取得した一覧を表示しています'
+          : data.cached ? ['キャッシュを表示しています', h('span', { class: 'nowrap' }, '（有効期限 6 時間）')]
+            : '保存に失敗しました',
+        text: data.warning,
+      }, { error: Boolean(data.warning) }));
+    }
+    renderRadar();
+  } catch (error) {
+    $('#radar-updated').textContent = '';
+    $('#radar-status').textContent = 'モデル一覧を取得できませんでした';
+    results.replaceChildren(notice({ title: '取得エラー', text: error.message }, {
+      actions: h('button', { type: 'button', class: 'btn', onclick: () => loadRadar(true) }, '再試行'),
+    }));
+  } finally {
+    results.removeAttribute('aria-busy');
+    button.disabled = false;
+  }
+}
+
+function bindRadar() {
+  $('#radar-refresh').addEventListener('click', () => loadRadar(true));
+  $('.radar-filters').addEventListener('input', renderRadar);
+  const clearSetup = () => $('#radar-setup').replaceChildren();
+  $('#f-model').addEventListener('input', clearSetup);
+  $('#job-form').addEventListener('reset', clearSetup);
 }
 
 /* ================= 用語検索 ================= */
@@ -3692,6 +3818,7 @@ function init() {
     store.set('slm-theme', theme);
   });
   bindTabs();
+  bindRadar();
   bindGlossary();
   bindGuide();
   bindDatasets();

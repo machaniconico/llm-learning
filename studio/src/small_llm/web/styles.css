@@ -328,6 +328,7 @@ html:has(dialog[open]) { overflow: hidden; }
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 0 clamp(12px, 3vw, 28px);
   border-bottom: 1px solid var(--line);
@@ -1106,13 +1107,11 @@ th:first-child, td:first-child { text-align: left; }
 .guide-methods button { margin-top: auto; font-size: 0.875rem; }
 .guide-detail :is(#guide-message, #guide-progress, #guide-requirement):empty { display: none; }
 @media (max-width: 959px) {
-  .tabs { flex-wrap: wrap; }
   .guide-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   #guide-steps button.btn { grid-template-columns: 2em 1fr auto; padding: 6px 10px; }
   #guide-steps b { grid-row: auto; }
 }
 @media (max-width: 767px) {
-  #tab-guide { grid-column: 1 / -1; }
   #guide-course-buttons { flex-direction: column; }
   .guide-methods, .guide-detail .field-row { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1587,4 +1586,68 @@ th:first-child, td:first-child { text-align: left; }
 @media (max-width: 600px) {
   .dataset-entry { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   #dataset-inputs .field-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (min-width: 768px) and (max-width: 1100px) {
+  .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Model Radar */
+#panel-radar :is(.btn, .check, select, input[type="search"]),
+#radar-setup .btn { min-height: 44px; }
+#radar-setup .btn { min-width: 44px; }
+#radar-setup:empty, .radar-feedback:empty { display: none; }
+#panel-radar .notice, #radar-setup .notice { margin: 0; }
+#radar-warning .notice {
+  border-color: var(--line);
+  border-left: 3px solid var(--caution-border);
+  background: var(--caution-soft);
+}
+#radar-warning .notice > .icon { color: var(--caution); }
+.radar-head, .radar-filters, .radar-badges, .radar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.radar-head { justify-content: space-between; }
+.radar-head h2 { font-size: 1.15rem; }
+.radar-head p, #radar-status, .radar-row code, .radar-row dt {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.radar-filters { align-items: end; gap: 12px 24px; }
+.radar-filters .field:first-child { flex: 1 1 260px; }
+.radar-filters .field:last-child { flex: 0 1 180px; }
+.radar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 30%) auto;
+  align-items: center;
+  gap: 12px 28px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.radar-row h3 { font-size: 1rem; }
+.radar-row code { display: block; font-family: var(--mono); }
+.radar-badges { margin-top: 8px; }
+.radar-badges .badge + .badge { color: var(--accent); background: var(--accent-soft); }
+.radar-row dl {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 1fr;
+  gap: 8px;
+  text-align: right;
+}
+.radar-row dd { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.radar-actions { font-size: 0.875rem; }
+.radar-feedback { grid-column: 1 / -1; }
+@media (max-width: 1080px) {
+  .radar-row { grid-template-columns: minmax(0, 1fr) minmax(280px, 42%); }
+  .radar-actions { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  .radar-row { grid-template-columns: minmax(0, 1fr); }
+  .radar-row dl { text-align: left; }
+  .radar-filters .field:last-child, .radar-actions .btn { flex: 1 1 auto; }
+  .radar-filters .field:first-child { flex-basis: 100%; }
+  .radar-filters :is(input, select) { font-size: 1rem; }
 }

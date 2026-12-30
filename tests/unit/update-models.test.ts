@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import matter from "gray-matter";
 import { update, normalize } from "../../scripts/update-models";
 import data from "../../src/content/models/catalog.json";
 import fixture from "../fixtures/models-api.json";
@@ -189,3 +190,54 @@ it.each(["fixture", "HTTP"])(
     );
   },
 );
+
+it("validates and publishes catalog updates through a dedicated PR branch", () => {
+  const yaml = readFileSync(
+    new URL("../../.github/workflows/update-models.yml", import.meta.url),
+    "utf8",
+  );
+  const workflow = matter(`---\n${yaml}\n---\n`).data;
+  expect(workflow.name).toBe("Update Models Catalog");
+  expect(workflow.on).toEqual({
+    schedule: [{ cron: "0 21 * * 0" }],
+    workflow_dispatch: null,
+  });
+  expect(workflow.permissions).toEqual({
+    contents: "write",
+    "pull-requests": "write",
+  });
+  expect(workflow.concurrency).toEqual({
+    group: "update-models-catalog",
+    "cancel-in-progress": false,
+  });
+
+  expect(Object.keys(workflow.jobs)).toEqual(["update"]);
+  const job = workflow.jobs.update;
+  expect(job).not.toHaveProperty("permissions");
+  expect(job.steps[0]).toEqual({
+    uses: "actions/checkout@v4",
+    with: { ref: "main" },
+  });
+  expect(job.steps.at(-1)).toMatchObject({
+    env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+  });
+  const commands = job.steps.flatMap((step: { run?: string }) =>
+    step.run ? [step.run] : [],
+  );
+  expect(commands).toEqual([
+    "pnpm install --frozen-lockfile",
+    "pnpm models:update",
+    "pnpm exec prettier --write src/content/models/catalog.json",
+    "pnpm format:check && pnpm content:validate && pnpm exec vitest run tests/unit/models-catalog.test.ts tests/unit/update-models.test.ts",
+    expect.stringContaining(
+      "gh pr create --base main --head chore/update-models-catalog",
+    ),
+  ]);
+  const shell = commands.join("\n");
+  expect(shell).toMatch(
+    /if git diff --quiet -- src\/content\/models\/catalog\.json; then\s+exit 0\b/,
+  );
+  expect(shell.match(/\bgit\s+push\b[^\r\n]*/g)).toEqual([
+    "git push --force-with-lease origin HEAD:chore/update-models-catalog",
+  ]);
+});

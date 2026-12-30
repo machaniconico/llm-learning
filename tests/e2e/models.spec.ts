@@ -7,7 +7,18 @@ import {
   watchExternalRequests,
 } from "./support";
 import data from "../../src/content/models/catalog.json" with { type: "json" };
+import {
+  assemble,
+  defaults,
+  filterModels,
+  unitPrice,
+} from "../../src/domain/models/catalog";
+import { parseCatalog } from "../../src/domain/models/schema";
 
+const models = assemble(parseCatalog(data));
+const promptPrice = models[0]!.router?.pricingUsdPerToken.prompt;
+const expectedPromptPrice =
+  promptPrice == null ? "未取得" : "$" + unitPrice(promptPrice);
 const add = (page: Page) => page.locator("main article button[aria-pressed]");
 async function tabTo(page: Page, target: Locator, reverse = false) {
   for (let i = 0; i < 35; i++) {
@@ -111,8 +122,30 @@ test("page boundary, filters, selected order, limit, clearing and copy fallback"
   await expect(buttons.nth(3)).toBeEnabled();
   await main.getByText("全解除").click();
   await expect(compare).toBeDisabled();
-  await search.fill("ＧＰＴ　astra");
-  await expect(main.locator("article").first()).toContainText("GPT-6.3 Astra");
+  const searchModel = models.find(
+    (model) =>
+      model.router &&
+      !model.hub &&
+      /[A-Za-z]/.test(model.title) &&
+      model.title.includes(" ") &&
+      filterModels(models, { ...defaults, query: model.title, source: "hub" })
+        .length === 0,
+  );
+  if (!searchModel) throw Error("No OpenRouter-only title for the search test");
+  const fullwidthQuery = searchModel.title
+    .replace(/[A-Za-z]/g, (letter) =>
+      letter === letter.toUpperCase()
+        ? letter.toLowerCase()
+        : letter.toUpperCase(),
+    )
+    .replace(/[!-~]/g, (char) =>
+      String.fromCharCode(char.charCodeAt(0) + 0xfee0),
+    )
+    .replaceAll(" ", "\u3000");
+  await search.fill(fullwidthQuery);
+  await expect(
+    main.getByRole("heading", { name: searchModel.title, exact: true }).first(),
+  ).toBeVisible();
   await main.getByLabel("掲載元").selectOption("hub");
   await expect(buttons).toHaveCount(0);
 });
@@ -124,7 +157,7 @@ test("keyboard comparison, focus return, removal and lesson", async ({
   const search = main.getByRole("searchbox");
   await expect(search).toBeEnabled();
   await tabTo(page, search);
-  await page.keyboard.type("Astra");
+  await page.keyboard.type(models[0]!.title);
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Backspace");
   await tabTo(page, add(page).first());
@@ -192,7 +225,13 @@ for (const theme of ["light", "dark"] as const)
         await add(page).nth(i).click();
       }
       await expect(
-        page.locator("article").first().getByText("$8", { exact: true }),
+        page
+          .locator("article")
+          .first()
+          .locator("dl > div")
+          .filter({ has: page.getByText("入力単価", { exact: true }) })
+          .getByText(expectedPromptPrice, { exact: true })
+          .first(),
       ).toBeVisible();
       for (const width of [375, 390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 844 });
@@ -218,7 +257,12 @@ for (const theme of ["light", "dark"] as const)
           expect(
             (await cols.nth(1).boundingBox())!.width,
           ).toBeGreaterThanOrEqual(192);
-          await expect(region.getByText("$8", { exact: true })).toBeVisible();
+          await expect(
+            region
+              .getByRole("row", { name: /^入力単価/ })
+              .getByText(expectedPromptPrice, { exact: true })
+              .first(),
+          ).toBeVisible();
           await region.focus();
           await page.keyboard.press("ArrowRight");
           await expect

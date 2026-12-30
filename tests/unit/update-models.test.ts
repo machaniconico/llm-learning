@@ -213,12 +213,14 @@ it("validates and publishes catalog updates through a dedicated PR branch", () =
 
   expect(Object.keys(workflow.jobs)).toEqual(["update"]);
   const job = workflow.jobs.update;
+  expect(job["timeout-minutes"]).toBe(15);
   expect(job).not.toHaveProperty("permissions");
   expect(job.steps[0]).toEqual({
     uses: "actions/checkout@v4",
     with: { ref: "main" },
   });
   expect(job.steps.at(-1)).toMatchObject({
+    shell: "bash",
     env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
   });
   const commands = job.steps.flatMap((step: { run?: string }) =>
@@ -233,11 +235,20 @@ it("validates and publishes catalog updates through a dedicated PR branch", () =
       "gh pr create --base main --head chore/update-models-catalog",
     ),
   ]);
-  const shell = commands.join("\n");
-  expect(shell).toMatch(
-    /if git diff --quiet -- src\/content\/models\/catalog\.json; then\s+exit 0\b/,
+  expect(commands.at(-1)).toMatch(/^set -euo pipefail\n/);
+  expect(commands.at(-1)).toContain(
+    [
+      "if git diff --quiet -- src/content/models/catalog.json; then",
+      "  exit 0",
+      "else",
+      "  diff_status=$?",
+      '  if [ "$diff_status" -ne 1 ]; then',
+      '    exit "$diff_status"',
+      "  fi",
+      "fi",
+    ].join("\n"),
   );
-  expect(shell.match(/\bgit\s+push\b[^\r\n]*/g)).toEqual([
+  expect(commands.join("\n").match(/\bgit\s+push\b[^\r\n]*/g)).toEqual([
     "git push --force-with-lease origin HEAD:chore/update-models-catalog",
   ]);
 });

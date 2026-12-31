@@ -14,13 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm models:update
       - run: pnpm exec prettier --write src/content/models/catalog.json
@@ -43,13 +45,18 @@ jobs:
             fi
           fi
 
-          git fetch --prune origin
+          auth_token=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          printf '::add-mask::%s\n' "$auth_token"
+
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth_token" git fetch --prune origin
           git switch -c chore/update-models-catalog
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- src/content/models/catalog.json
           git commit -m "chore: update models catalog"
-          git push --force-with-lease origin HEAD:chore/update-models-catalog
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth_token" git push --force-with-lease origin HEAD:chore/update-models-catalog
 
           open_pr=$(gh pr list --base main --head chore/update-models-catalog --state open --limit 1 --json number --jq '.[0].number // empty')
           if [ -z "$open_pr" ]; then

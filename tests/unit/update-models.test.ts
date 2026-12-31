@@ -138,7 +138,9 @@ it("rejects underflow in the saved catalog before updating", async () => {
   const saved = read().replace('"prompt": 0,', '"prompt": 1e-999,');
   expect(saved).toContain('"prompt": 1e-999');
   writeFileSync(file, saved);
-  await expect(update(["--root", root])).rejects.toThrow(/数値のアンダーフロー/);
+  await expect(update(["--root", root])).rejects.toThrow(
+    /数値のアンダーフロー/,
+  );
   expect(network).not.toHaveBeenCalled();
   expect(read()).toBe(saved);
 });
@@ -191,12 +193,16 @@ it.each(["fixture", "HTTP"])(
   },
 );
 
-it("validates and publishes catalog updates through a dedicated PR branch", () => {
+function readWorkflow(filename: string) {
   const yaml = readFileSync(
-    new URL("../../.github/workflows/update-models.yml", import.meta.url),
+    new URL(`../../.github/workflows/${filename}`, import.meta.url),
     "utf8",
   );
-  const workflow = matter(`---\n${yaml}\n---\n`).data;
+  return matter(`---\n${yaml}\n---\n`).data;
+}
+
+it("validates and publishes catalog updates through a dedicated PR branch", () => {
+  const workflow = readWorkflow("update-models.yml");
   expect(workflow.name).toBe("Update Models Catalog");
   expect(workflow.on).toEqual({
     schedule: [{ cron: "0 21 * * 0" }],
@@ -215,10 +221,17 @@ it("validates and publishes catalog updates through a dedicated PR branch", () =
   const job = workflow.jobs.update;
   expect(job["timeout-minutes"]).toBe(15);
   expect(job).not.toHaveProperty("permissions");
-  expect(job.steps[0]).toEqual({
-    uses: "actions/checkout@v4",
-    with: { ref: "main" },
-  });
+  expect(job.steps.slice(0, 3)).toEqual([
+    {
+      uses: "actions/checkout@v7",
+      with: { ref: "main", "persist-credentials": false },
+    },
+    { uses: "pnpm/action-setup@v6" },
+    {
+      uses: "actions/setup-node@v7",
+      with: { "node-version": 24, cache: "pnpm" },
+    },
+  ]);
   expect(job.steps.at(-1)).toMatchObject({
     shell: "bash",
     env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
@@ -251,4 +264,27 @@ it("validates and publishes catalog updates through a dedicated PR branch", () =
   expect(commands.join("\n").match(/\bgit\s+push\b[^\r\n]*/g)).toEqual([
     "git push --force-with-lease origin HEAD:chore/update-models-catalog",
   ]);
+});
+
+it.each([
+  ["ci.yml", "Gate 1A"],
+  ["deploy.yml", "Pages"],
+])("%s parses as YAML and uses no deprecated action versions", (file, name) => {
+  const workflow = readWorkflow(file);
+  expect(workflow.name).toBe(name);
+  const actions = Object.values(
+    workflow.jobs as Record<string, { steps?: { uses?: string }[] }>,
+  ).flatMap((job) => job.steps?.flatMap((step) => step.uses ?? []) ?? []);
+  expect(actions.length).toBeGreaterThan(0);
+  for (const action of actions) {
+    if (
+      /^actions\/(?:upload-pages-artifact|deploy-pages)@v5(?:\.|$)/.test(action)
+    ) {
+      continue;
+    }
+    expect(action).not.toMatch(
+      /^(?:actions\/[^@]+|pnpm\/action-setup)@v[45](?:\.|$)/,
+    );
+    expect(action).not.toMatch(/^actions\/upload-pages-artifact@v3(?:\.|$)/);
+  }
 });

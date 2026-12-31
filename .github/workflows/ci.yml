@@ -1,19 +1,28 @@
 name: Gate 1A
 on: [push, pull_request, workflow_call]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  verify:
+  static:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       OPENBLAS_CORETYPE: Haswell
       NPY_DISABLE_CPU_FEATURES: "X86_V4,AVX512F,AVX512CD,AVX512_SKX,AVX512_CLX,AVX512_CNL,AVX512_ICL,AVX512_SPR"
       GLIBC_TUNABLES: "glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX512BW,-AVX512DQ"
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/setup-python@v5
+          cache: pnpm
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install numpy==2.5.2
@@ -27,12 +36,33 @@ jobs:
       - run: pnpm test:unit
       - run: pnpm test:numerical
       - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium firefox
-      - run: pnpm test:e2e
-      - uses: actions/upload-artifact@v4
-        if: always()
+  e2e:
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox]
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
         with:
-          name: playwright
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps ${{ matrix.project }}
+      - run: pnpm test:e2e --project=${{ matrix.project }} --shard=${{ matrix.shard }}/2
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-${{ matrix.project }}-shard-${{ matrix.shard }}
+          retention-days: 7
           path: |
             playwright-report
             test-results

@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request as HTTPRequest
 from starlette.types import Receive, Scope, Send
 
-from . import datasets, kit, model_radar, paths
+from . import datasets, kit, model_radar, ollama, paths
 from .benchmark import benchmark_export
 from .config import (
     DATA,
@@ -102,6 +102,9 @@ async def validation_error(request, exc):
     except UnicodeEncodeError:
         # FastAPI echoes invalid input, including unpaired JSON surrogates.
         return JSONResponse({"detail": "Invalid UTF-8 input"}, status_code=422)
+    except ValueError:
+        # JSONResponse cannot serialize non-finite numbers in validation errors.
+        return JSONResponse({"detail": "Invalid numeric input"}, status_code=422)
 
 
 class Inspection(Settings):
@@ -200,6 +203,30 @@ def listed_artifact(path: Path) -> bool:
     except HTTPException:
         return False
     return True
+
+
+class OllamaGenerateRequest(Settings):
+    model: str = Field(min_length=1, max_length=128)
+    prompt: str = Field(min_length=1, max_length=4096)
+    temperature: float = Field(0.7, strict=True, ge=0.0, le=2.0, allow_inf_nan=False)
+    num_predict: int = Field(128, strict=True, ge=1, le=512)
+
+
+@app.get("/api/ollama/status")
+def ollama_status() -> dict:
+    return ollama.get_status()
+
+
+@app.post("/api/ollama/generate")
+def ollama_generate(request: OllamaGenerateRequest) -> dict:
+    try:
+        return ollama.generate(**request.model_dump())
+    except ollama.OllamaUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ollama.OllamaUpstreamError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @app.get("/api/exports/{export_name}/ollama")
@@ -739,7 +766,9 @@ def list_datasets() -> dict:
 
 
 async def dataset_body(request: HTTPRequest) -> bytearray:
-    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    media_type = (
+        request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    )
     if media_type != "application/json":
         raise datasets.DatasetError(
             "unsupported_media_type",

@@ -183,6 +183,7 @@ function commandList(commands) {
 function advise(status, message) {
   const tell = (title, text, commands) => ({ title, text, commands });
   if (status === 0) return tell('API に接続できません', 'studio/ ディレクトリでサーバーを起動してから、ページを再読み込みしてください。', [CMD.studio]);
+  if (status === 503 && message.startsWith('Ollama')) return tell('Ollama に接続できないか、応答がタイムアウトしました', '起動状態を確認し、もう一度お試しください。', ['ollama serve']);
   if (status === 503) return tell('HF の追加パッケージが必要です', '次のコマンドで Studio を再起動してください。', ['uv run --extra hf llm studio']);
   if (status === 409) return tell('GPU は使用中です (409)', '学習か生成が実行中です。終了を待つか、実行中の処理を停止してからもう一度試してください。');
   if (/mismatch/.test(message) && !/step or metrics/.test(message)) return tell('モデルとトークナイザーが一致しません', `トークナイザーを作り直すと、以前のチェックポイントは使えなくなります。元の data/ を戻すか、学習し直してください。詳細: ${message}`);
@@ -1218,12 +1219,85 @@ function syncRunCompareControls() {
   $('#run-compare-clear').disabled = !compareIds.size;
 }
 
+function runReport() {
+  const runs = [];
+  for (const id of compareIds) {
+    const summary = summaries.find((row) => row.run_id === id);
+    if (!summary) continue;
+    const history = compareCache.get(id)?.rows ?? [];
+    function losses(metric) {
+      let best = null;
+      let latest = null;
+      let step = -1;
+      for (const row of history) {
+        if (!Number.isSafeInteger(row?.step) || row.step < 0 || !Number.isFinite(row[metric])) continue;
+        if (best === null || row[metric] < best) best = row[metric];
+        if (row.step >= step) {
+          step = row.step;
+          latest = row[metric];
+        }
+      }
+      return { best, latest: latest ?? summary[metric] ?? null };
+    }
+    const config = summary.config;
+    const keys = ['preset', 'source', 'batch_size', 'grad_accum', 'lr', 'max_steps', 'seed'];
+    const settings = keys.filter((key) => config?.[key] != null).map((key) => [key, config[key]]);
+    if (config?.lora) settings.push(['lora_rank', config.lora.rank]);
+    runs.push({
+      run_id: id, kind: summary.kind ?? null, steps: summary.step,
+      train_loss: losses('loss'), val_loss: losses('val_loss'),
+      tokens_per_second: summary.tokens_per_second ?? null,
+      config: Object.fromEntries(settings),
+    });
+  }
+  return { exported_at: new Date().toISOString(), runs };
+}
+
+function runMarkdown({ exported_at, runs }) {
+  const table = markdownTable([
+    ['Run ID', '種別', 'Steps', 'Train 最小', 'Train 最新', 'Val 最小', 'Val 最新', 'Tokens/s', '設定'],
+    ...runs.map((run) => [
+      run.run_id, run.kind ?? '不明', run.steps, fmtLoss(run.train_loss.best), fmtLoss(run.train_loss.latest),
+      fmtLoss(run.val_loss.best), fmtLoss(run.val_loss.latest), fmtRate(run.tokens_per_second),
+      Object.entries(run.config).map(([key, value]) => `${key}=${value}`).join(', ') || '不明',
+    ]),
+  ]);
+  return `## Run 比較レポート\n\n出力日時 ${exported_at}\n\n${table}`;
+}
+
+function bindRunReport() {
+  const status = $('#run-report-status');
+  $('#run-report-copy').addEventListener('click', async () => {
+    const text = runMarkdown(runReport());
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = 'Markdown をコピーしました。';
+    } catch {
+      const field = h('textarea', { readonly: true, rows: 4, 'aria-label': '比較レポート (Markdown)' }, text);
+      status.replaceChildren('選択した内容を手動でコピーしてください。', field);
+      field.focus();
+      field.select();
+    }
+  });
+  $('#run-report-download').addEventListener('click', () => {
+    try {
+      downloadText(JSON.stringify(runReport(), null, 2), 'application/json', 'studio-run-comparison.json');
+      status.textContent = 'JSON のダウンロードを開始しました。';
+    } catch {
+      status.textContent = 'JSON をダウンロードできませんでした。';
+    }
+  });
+}
+
 function renderRunComparison() {
   const { rows, series } = combineRunMetrics([...compareIds].map((id) =>
     ({ id, rows: compareCache.get(id)?.rows })), compareMetric);
   const count = compareIds.size;
   const atLimit = count >= RUN_COMPARE_LIMIT;
   const loading = compareRequests.size > 0;
+  const disabled = loading || !summaries.some((row) => compareIds.has(row.run_id));
+  $('#run-report-copy').disabled = $('#run-report-download').disabled = disabled;
+  if (!count) $('#run-report-status').textContent = '';
   const status = $('#run-compare-status');
   status.textContent = [
     count ? `${count} / ${RUN_COMPARE_LIMIT} 件を選択中。` : '',
@@ -1893,6 +1967,7 @@ async function submitMerge(event) {
 }
 
 function bindTraining() {
+  bindRunReport();
   createCharts();
   compareChart = createChart($('#run-compare-plot'), {
     name: compareMetrics.loss, series: [], format: fmtLoss, emptyText: 'この指標の計測値はありません', showMissing: true,
@@ -2954,6 +3029,79 @@ function syncExportActions() {
   }
 }
 
+function ollamaTest(tag) {
+  const check = h('button', { type: 'button', class: 'btn' }, 'Ollama 疎通確認');
+  const badge = h('span', { class: 'badge', role: 'status' }, '未確認');
+  const placeholder = (text) => h('option', { value: '' }, text);
+  const models = h('select', { disabled: true }, placeholder('先に疎通確認を実行してください'));
+  const prompt = h('textarea', { rows: 3, maxlength: 4096 }, 'こんにちは');
+  const run = h('button', { type: 'button', class: 'btn btn-primary', disabled: true }, 'テスト推論を実行');
+  const output = h('div', { class: 'stack', role: 'status' });
+
+  function sync() {
+    run.disabled = check.disabled || !models.value || !prompt.value.trim();
+  }
+  models.addEventListener('change', () => {
+    output.replaceChildren();
+    sync();
+  });
+  prompt.addEventListener('input', sync);
+  check.addEventListener('click', async () => {
+    check.disabled = models.disabled = run.disabled = true;
+    badge.textContent = '確認中…';
+    output.replaceChildren();
+    models.replaceChildren(placeholder('モデルなし'));
+    try {
+      const status = await api('/api/ollama/status');
+      if (!status.available) {
+        badge.textContent = '未起動（ollama serve で起動してください）';
+        return;
+      }
+      badge.textContent = `接続済み · ${fmtInt(status.models.length)} モデル`;
+      if (!status.models.length) {
+        output.textContent = '手順 2 でモデルを登録してから、もう一度疎通確認を実行してください。';
+        return;
+      }
+      models.replaceChildren(placeholder('モデルを選択'), ...status.models.map(({ name, size }) =>
+        h('option', { value: name }, size == null ? name : `${name} · ${fmtBytes(size)}`)));
+      const match = status.models.find(({ name }) => name === tag)
+        ?? status.models.find(({ name }) => name === tag + ':latest');
+      models.value = match?.name ?? '';
+      models.disabled = false;
+    } catch (error) {
+      badge.textContent = '確認できませんでした';
+      output.replaceChildren(errorNotice(error));
+    } finally {
+      check.disabled = false;
+      sync();
+    }
+  });
+  run.addEventListener('click', async () => {
+    check.disabled = models.disabled = run.disabled = true;
+    prompt.readOnly = true;
+    output.textContent = '推論中…';
+    try {
+      const result = await api('/api/ollama/generate', { body: { model: models.value, prompt: prompt.value } });
+      const stats = [result.model];
+      if (result.eval_count != null) stats.push(`${fmtInt(result.eval_count)} トークン`);
+      if (result.total_duration_ms != null) stats.push(`${fmtInt(Math.round(result.total_duration_ms))} ms`);
+      output.replaceChildren(h('pre', null, result.response || '（空の応答）'),
+        h('p', { class: 'hint' }, stats.join(' · ')));
+    } catch (error) {
+      output.replaceChildren(errorNotice(error));
+    } finally {
+      check.disabled = models.disabled = prompt.readOnly = false;
+      sync();
+    }
+  });
+  return h('section', { class: 'stack ollama-test' },
+    h('h4', null, '4. Studio からローカル Ollama でテスト'),
+    h('div', { class: 'results-actions' }, check, badge),
+    h('label', { class: 'field' }, h('span', null, 'モデル'), models),
+    h('label', { class: 'field' }, h('span', null, 'プロンプト'), prompt),
+    h('div', { class: 'results-actions' }, run), output);
+}
+
 async function openOllamaGuide(name, trigger) {
   const panel = $('#ollama-guide');
   const close = () => {
@@ -3010,7 +3158,8 @@ async function openOllamaGuide(name, trigger) {
       commandList([run]),
       h('p', null, 'プロンプトに「こんにちは」と入力します。/bye で終了後、次のコマンドで設定を確認できます。'),
       commandList([show]),
-      h('ul', null, guide.notes.map((note) => h('li', null, note))));
+      h('ul', null, guide.notes.map((note) => h('li', null, note))),
+      ollamaTest(guide.model_tag));
   } catch (error) {
     if (panel.contains(header)) panel.lastChild.replaceWith(errorNotice(error));
   }
@@ -3234,9 +3383,12 @@ function evalExportRows(history) {
 }
 
 function formatEvalMarkdown(history) {
+  return markdownTable(evalExportRows(history));
+}
+
+function markdownTable([head, ...rows]) {
   const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;').replace(/[\\|`*_~\[\]]/g, '\\$&').replace(/\r\n|[\r\n]/g, '<br>');
-  const [head, ...rows] = evalExportRows(history);
   return [head, head.map(() => '---'), ...rows].map((row) => `| ${row.map(escape).join(' | ')} |`).join('\n');
 }
 
@@ -3254,8 +3406,12 @@ function downloadEvalCsv(history) {
   const pad = (value) => String(value).padStart(2, '0');
   const date = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
   const time = pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
-  const url = URL.createObjectURL(new Blob([formatEvalCsv(history)], { type: 'text/csv;charset=utf-8' }));
-  const link = h('a', { href: url, download: `small-llm-eval-${date}-${time}.csv`, hidden: true });
+  downloadText(formatEvalCsv(history), 'text/csv;charset=utf-8', `small-llm-eval-${date}-${time}.csv`);
+}
+
+function downloadText(text, type, download) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = h('a', { href: url, download, hidden: true });
   try {
     document.body.append(link);
     link.click();

@@ -1713,3 +1713,21 @@ th:first-child, td:first-child { text-align: left; }
   .radar-row { grid-template-columns: minmax(0, 1fr) minmax(280px, 30%) minmax(0, 44%); }
   .radar-actions { justify-content: end; }
 }
+
+.ollama-test {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ollama-test .badge { font-family: var(--sans); font-size: 0.875rem; white-space: normal; }
+.ollama-test select { min-height: 44px; min-width: 0; }
+.ollama-test pre { max-height: 50vh; overflow: auto; }
+.ollama-test :disabled, #run-compare-card .btn:disabled {
+  opacity: 1;
+  background: var(--sunken);
+  border-color: var(--line);
+  color: var(--muted);
+}
+#run-report-status:empty, .ollama-test .stack:empty { margin: 0; height: 0; }
+#run-report-status textarea { margin-top: 8px; }

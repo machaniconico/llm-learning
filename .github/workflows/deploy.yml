@@ -1,14 +1,17 @@
 name: Pages
 on: workflow_dispatch
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 jobs:
   verify:
+    permissions:
+      contents: read
     uses: ./.github/workflows/ci.yml
   deploy:
     needs: verify
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment: github-pages
     runs-on: ubuntu-latest
     timeout-minutes: 15

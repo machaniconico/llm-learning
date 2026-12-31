@@ -38,6 +38,32 @@ $$
 
 <FactorBoundary />
 
+<h2>実践ワークフローの活用</h2>
+
+<p>
+  <a href={pathFor("models")}>モデル図鑑</a>と Studio
+  の「最新モデル・レーダー」を使うと、最新の軽量 HF
+  モデルを探せます。レーダーで取得したモデルは
+  <code>data/hf-models/</code> に保存され、HF LoRA SFT
+  のベースモデルとして使えます。
+</p>
+
+<ul>
+  <li>
+    モデル図鑑で候補を比べ、Studio の最新モデル・レーダーから HF LoRA SFT
+    に使うベースモデルを取得する。
+  </li>
+  <li>
+    Studio で学習した <code>runs/</code> 内のチェックポイント（LoRA
+    のマージ済みチェックポイントを含む）を GGUF Q4_0 に量子化する。Ollama の
+    Modelfile ガイドに沿ってローカルテスト推論を行い、生成結果と速度を確認する。
+  </li>
+  <li>
+    Training Monitor の実験ラン比較レポートを Markdown / JSON
+    で出力し、定量評価の実測値と合わせて課題報告に残す。
+  </li>
+</ul>
+
 </section>
 
 <section id="capstone-record">

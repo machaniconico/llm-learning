@@ -53,7 +53,12 @@ describe("studioExperimentFor", () => {
     ],
     [
       "m7-scaling-estimation",
-      ["INT8 / HF / GGUF v3", "CPU 推論ベンチマーク"],
+      [
+        "INT8 / HF / GGUF（Q4_0 含む）",
+        "LoRA アダプタ比較とマージ → Q4_0",
+        "CPU 推論ベンチマーク",
+        "Ollama Modelfile とローカルテスト推論",
+      ],
       "chat",
     ],
   ] as const)(
@@ -72,10 +77,16 @@ describe("studioExperimentFor", () => {
       url: "http://127.0.0.1:8765/#inspector",
       command: "cd studio && uv run llm eval --run-id pretrain --which best",
       launchCommand: "cd studio && uv run llm studio",
-      highlights: ["Perplexity", "DPO 勝率", "GRPO 算数正答率"],
+      highlights: [
+        "Perplexity",
+        "DPO 勝率",
+        "GRPO 算数正答率",
+        "実験ラン比較レポート（Markdown / JSON）",
+      ],
       relatedTabs: [{ tabId: "training" }, { tabId: "guide" }],
     });
     expect(experiment.description).toContain("uv run llm kit prepare");
+    expect(experiment.description).toContain("実験ラン比較レポート");
   });
 
   it("starts the capstone from the build guide with links to later steps", () => {
@@ -87,14 +98,22 @@ describe("studioExperimentFor", () => {
       highlights: [
         "日本語ゼロからコース",
         "SFT/LoRA → DPO → GRPO",
+        "モデル図鑑 / Model Radar でワンクリック取得",
+        "GGUF Q4_0 と Ollama ローカルテスト推論",
         "INT8 / HF / GGUF",
         "定量評価",
         "FP32 比較",
+        "実験ラン比較レポート（Markdown / JSON）",
       ],
       relatedTabs: [
         { tabId: "training" },
         { tabId: "inspector" },
         { tabId: "chat" },
+        {
+          tabId: "radar",
+          label: "最新モデル・レーダーを開く",
+          url: "http://127.0.0.1:8765/#radar",
+        },
       ],
     });
   });

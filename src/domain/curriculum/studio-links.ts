@@ -8,6 +8,7 @@ const studioTabs = {
   tokenizer: "Tokenizer Lab",
   inspector: "Model Inspector",
   chat: "Chat & Playground",
+  radar: "最新モデル・レーダー",
 } as const;
 
 export const STUDIO_START_COMMAND = "cd studio && uv run llm studio";
@@ -88,10 +89,15 @@ const experiments = {
     tabLabel: "Model Inspector / Pretrain",
     title: "モデルの規模と学習予算を比べる",
     description:
-      "プリセット比較で nano から medium までの推定 VRAM を見比べ、パラメータ数から計算量を見積もります。量子化・エクスポート機能で INT8・HF・GGUF v3 に書き出し、ファイルサイズと CPU 推論ベンチマークの速度を比べます。LoRA を学習する場合は、M5 の pretrain と、studio/ で uv run llm data prepare sft-demo を実行して用意したデータを使います。",
+      "プリセット比較で nano から medium までの推定 VRAM を見比べ、パラメータ数から計算量を見積もります。量子化・エクスポート機能で INT8・HF・GGUF（Q4_0 を含む）に書き出し、ファイルサイズと CPU 推論ベンチマークの速度を比べます。LoRA を学習する場合は、M5 の pretrain と、studio/ で uv run llm data prepare sft-demo を実行して用意したデータを使い、LoRA アダプタの比較とマージから Q4_0 へ書き出す流れも確かめます。Ollama Modelfile ガイドに従ってローカルテスト推論も試せます。",
     command:
       "cd studio && uv run llm train sft --source pretrain --run-id sft-lora --lora",
-    highlights: ["INT8 / HF / GGUF v3", "CPU 推論ベンチマーク"],
+    highlights: [
+      "INT8 / HF / GGUF（Q4_0 含む）",
+      "LoRA アダプタ比較とマージ → Q4_0",
+      "CPU 推論ベンチマーク",
+      "Ollama Modelfile とローカルテスト推論",
+    ],
     relatedTabs: [{ tabId: "chat", label: "FP32 比較を開く" }],
   },
   "m8-eval-statistics": {
@@ -99,9 +105,14 @@ const experiments = {
     tabLabel: "Model Inspector / 定量評価",
     title: "定量評価パネルでモデルの性能を測る",
     description:
-      "studio/ で uv run llm kit prepare を実行し、初心者向け事後学習キットで SFT・DPO・GRPO を試します。実験コマンドで pretrain の best チェックポイントの Perplexity を測ります。定量評価パネルでは Perplexity に加え、事後学習の DPO 勝率と GRPO 算数正答率を確認できます。",
+      "studio/ で uv run llm kit prepare を実行し、初心者向け事後学習キットで SFT・DPO・GRPO を試します。実験コマンドで pretrain の best チェックポイントの Perplexity を測ります。定量評価パネルでは Perplexity に加え、事後学習の DPO 勝率と GRPO 算数正答率を確認できます。Training Monitor の実験ラン比較レポート（Markdown / JSON 出力）を使えば、定量評価の結果と合わせて実験の記録を残せます。",
     command: "cd studio && uv run llm eval --run-id pretrain --which best",
-    highlights: ["Perplexity", "DPO 勝率", "GRPO 算数正答率"],
+    highlights: [
+      "Perplexity",
+      "DPO 勝率",
+      "GRPO 算数正答率",
+      "実験ラン比較レポート（Markdown / JSON）",
+    ],
     relatedTabs: [
       { tabId: "training", label: "事後学習を開く" },
       japaneseGuide,
@@ -112,19 +123,23 @@ const experiments = {
     startsStudio: true,
     title: "Small LLM Studio フルコース",
     description:
-      "0から構築ガイドの日本語ゼロからコースで事前学習を行い、初心者向け事後学習キットで SFT/LoRA → DPO → GRPO と進みます。量子化・エクスポート機能でモデルを INT8・HF・GGUF で書き出し、定量評価と元の FP32 との生成比較で得た実測値を課題の報告に使います。HF LoRA SFT を試す場合は、ローカルに HF モデルも用意します。",
+      "0から構築ガイドの日本語ゼロからコースで事前学習を行い、初心者向け事後学習キットで SFT/LoRA → DPO → GRPO と進みます。モデル図鑑（/models）で軽量 HF モデルを探し、Model Radar でワンクリックで取得できます。取得したモデルは data/hf-models/ に保存され、HF LoRA SFT のベースモデルとして使えます。Studio で学習した runs/ 内のチェックポイント（LoRA のマージ済みチェックポイントを含む）は GGUF Q4_0 に量子化し、Ollama の Modelfile ガイドに沿ってローカルテスト推論を試せます。量子化・エクスポート機能で INT8・HF・GGUF に書き出し、定量評価と元の FP32 との生成比較、Training Monitor の実験ラン比較レポート（Markdown / JSON）で得た実測値を課題の報告に使います。",
     command: "cd studio && uv run --extra hf llm studio",
     highlights: [
       "日本語ゼロからコース",
       "SFT/LoRA → DPO → GRPO",
+      "モデル図鑑 / Model Radar でワンクリック取得",
+      "GGUF Q4_0 と Ollama ローカルテスト推論",
       "INT8 / HF / GGUF",
       "定量評価",
       "FP32 比較",
+      "実験ラン比較レポート（Markdown / JSON）",
     ],
     relatedTabs: [
       { tabId: "training", label: "事後学習を開く" },
       { tabId: "inspector", label: "定量評価を開く" },
       { tabId: "chat", label: "FP32 比較を開く" },
+      { tabId: "radar", label: "最新モデル・レーダーを開く" },
     ],
   },
 } satisfies Record<StudioSlug, Experiment>;

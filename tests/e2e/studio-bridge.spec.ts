@@ -82,27 +82,38 @@ const routes = [
     path: "capstone",
     title: "Small LLM Studio フルコース",
     tab: "guide",
-    related: { label: "定量評価を開く", tab: "inspector" },
+    related: [
+      { label: "定量評価を開く", tab: "inspector" },
+      { label: "最新モデル・レーダーを開く", tab: "radar" },
+    ],
     highlights: [
       "日本語ゼロからコース",
       "SFT/LoRA → DPO → GRPO",
+      "モデル図鑑 / Model Radar でワンクリック取得",
+      "GGUF Q4_0 と Ollama ローカルテスト推論",
       "INT8 / HF / GGUF",
       "定量評価",
       "FP32 比較",
+      "実験ラン比較レポート（Markdown / JSON）",
     ],
   },
   {
     path: "learn/m8-eval-statistics",
     title: "定量評価パネルでモデルの性能を測る",
     tab: "inspector",
-    related: { label: "日本語ゼロからコースを開く", tab: "guide" },
-    highlights: ["Perplexity", "DPO 勝率", "GRPO 算数正答率"],
+    related: [{ label: "日本語ゼロからコースを開く", tab: "guide" }],
+    highlights: [
+      "Perplexity",
+      "DPO 勝率",
+      "GRPO 算数正答率",
+      "実験ラン比較レポート（Markdown / JSON）",
+    ],
   },
   {
     path: "learn/m6-sampling-kvcache",
     title: "サンプリング条件と生成結果を比べる",
     tab: "chat",
-    related: { label: "Model Inspector を開く", tab: "inspector" },
+    related: [{ label: "Model Inspector を開く", tab: "inspector" }],
     highlights: ["Before / After", "INT8 / HF Llama", "FP32 比較"],
   },
 ] as const;
@@ -125,14 +136,16 @@ test.describe("Studio bridge at 375px", () => {
       const primaryLink = actions.getByRole("link", {
         name: /^Small LLM Studio を開く.*新しいタブ/,
       });
-      const relatedLink = actions.getByRole("link", {
-        name: new RegExp(`^${related.label}\\s*（新しいタブ）$`),
-      });
       await expect(primaryLink).toHaveAttribute("href", `${studioUrl}#${tab}`);
-      await expect(relatedLink).toHaveAttribute(
-        "href",
-        `${studioUrl}#${related.tab}`,
-      );
+      for (const { label, tab } of related) {
+        const relatedLink = actions.getByRole("link", {
+          name: new RegExp(`^${label}\\s*（新しいタブ）$`),
+        });
+        await expect(relatedLink).toHaveAttribute(
+          "href",
+          `${studioUrl}#${tab}`,
+        );
+      }
       for (const link of await actions.getByRole("link").all()) {
         await expect(link).toHaveAttribute("target", "_blank");
         await expect(link).toHaveAttribute("rel", "noopener noreferrer");

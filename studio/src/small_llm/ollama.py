@@ -51,6 +51,16 @@ def _request(path, timeout, opener, payload=None):
         raise OllamaUpstreamError("Invalid Ollama response") from exc
 
 
+def _valid_utf8_str(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _valid_model(name):
     return (
         isinstance(name, str)
@@ -78,7 +88,9 @@ def get_status(opener=None) -> dict:
                 {
                     "name": entry["name"].strip(),
                     "size": _count(entry.get("size")),
-                    "modified_at": modified if isinstance(modified, str) else None,
+                    "modified_at": modified
+                    if _valid_utf8_str(modified)
+                    else None,
                 }
             )
         return {
@@ -120,7 +132,7 @@ def generate(
             "options": {"temperature": temperature, "num_predict": num_predict},
         },
     )
-    if not isinstance(result.get("response"), str):
+    if not _valid_utf8_str(result.get("response")):
         raise OllamaUpstreamError("Missing Ollama response")
     duration = _count(result.get("total_duration"))
     return {

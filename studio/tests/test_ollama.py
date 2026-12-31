@@ -197,3 +197,91 @@ def test_api_bad_response(upstream, data):
 def test_api_http_error(upstream):
     upstream.side_effect = HTTPError(ollama.BASE_URL, 404, "missing", {}, None)
     assert client.post(url, json=body).status_code == 502
+
+
+SURROGATES = ["\ud800", "\udbff", "\udc00", "\udfff"]
+PAIR = "\ud83d\ude00"
+
+
+@pytest.mark.parametrize("value", SURROGATES, ids=lambda v: f"u+{ord(v):04x}")
+def test_api_surrogate_response(upstream, value):
+    upstream.return_value = reply({"response": value})
+    response = client.post(url, json=body)
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Missing Ollama response"}
+
+
+@pytest.mark.parametrize("value", SURROGATES, ids=lambda v: f"u+{ord(v):04x}")
+def test_api_surrogate_model(upstream, value):
+    upstream.return_value = reply({"model": value, "response": "ok"})
+    response = client.post(url, json=body)
+    assert response.status_code == 200
+    assert response.json()["model"] == "demo"
+    assert response.json()["response"] == "ok"
+
+
+@pytest.mark.parametrize("value", SURROGATES, ids=lambda v: f"u+{ord(v):04x}")
+def test_api_surrogate_name(upstream, value):
+    upstream.return_value = reply(
+        {
+            "models": [
+                {"name": value, "size": 1, "modified_at": "2026-01-01"},
+                {"name": "other", "size": 2, "modified_at": "2026-01-02"},
+            ]
+        }
+    )
+    response = client.get("/api/ollama/status")
+    assert response.status_code == 200
+    assert response.json() == {
+        "available": True,
+        "base_url": "http://127.0.0.1:11434",
+        "error": None,
+        "models": [{"name": "other", "size": 2, "modified_at": "2026-01-02"}],
+    }
+
+
+@pytest.mark.parametrize("value", SURROGATES, ids=lambda v: f"u+{ord(v):04x}")
+def test_api_surrogate_modified_at(upstream, value):
+    upstream.return_value = reply(
+        {
+            "models": [
+                {"name": "demo", "size": 1, "modified_at": value},
+                {"name": "other", "size": 2, "modified_at": "2026-01-02"},
+            ]
+        }
+    )
+    response = client.get("/api/ollama/status")
+    assert response.status_code == 200
+    assert response.json() == {
+        "available": True,
+        "base_url": "http://127.0.0.1:11434",
+        "error": None,
+        "models": [
+            {"name": "demo", "size": 1, "modified_at": None},
+            {"name": "other", "size": 2, "modified_at": "2026-01-02"},
+        ],
+    }
+
+
+def test_api_surrogate_pair_allowed(upstream):
+    upstream.return_value = reply(
+        {
+            "models": [
+                {"name": PAIR, "size": 1, "modified_at": PAIR},
+            ]
+        }
+    )
+    status = client.get("/api/ollama/status")
+    assert status.status_code == 200
+    assert status.json() == {
+        "available": True,
+        "base_url": "http://127.0.0.1:11434",
+        "error": None,
+        "models": [{"name": "😀", "size": 1, "modified_at": "😀"}],
+    }
+
+    upstream.return_value = reply({"model": PAIR, "response": PAIR})
+    generated = client.post(url, json=body)
+    assert generated.status_code == 200
+    assert generated.json()["model"] == "😀"
+    assert generated.json()["response"] == "😀"

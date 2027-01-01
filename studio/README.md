@@ -126,8 +126,9 @@ uv run llm studio
 [Training Monitor](http://127.0.0.1:8765/) で学習方式を選び、指標を確認できます。SFT のマージ欄で保存したモデルと公開済み HF アダプターは Chat & Playground で選べます。HF では Top-10 を表示しません。[API ドキュメント](http://127.0.0.1:8765/docs) で入出力を確認できます。サーバーはローカルの単一プロセスで使います。学習・マージ・生成は同時に1件までで、CLI からの別プロセスは排他の対象外です。
 
 - `POST /api/jobs/{kind}`（`pretrain`、`sft`、`dpo`、`grpo`、`hf-sft`）が返す job_id を使い、`GET /api/jobs/{job_id}` で状態確認、`POST /api/jobs/{job_id}/stop` で停止します。
-- `GET /api/runs/{run_id}/stream` はログ先頭から metric イベントを配信します。
-- `POST /api/generate/stream` に `{"run_id":"sft","which":"best","chat":true,"prompt":"こんにちは"}` を渡すと、候補確率付きの token イベントと終了時の done が届きます。
+- `GET /api/runs/{run_id}/stream` はログ先頭から metric イベントを配信します。Training Monitor では複数 Run の Loss 比較グラフと Markdown / JSON 比較レポート出力、`GET /api/lora/adapters/summary` による LoRA アダプター比較が使えます。
+- **Model Radar** タブ（`GET /api/models/radar`、`POST /api/models/radar/download`、`GET /api/models/radar/downloads/{job_id}`）で Hugging Face Hub の小型モデルを検索・取得し、そのまま HF LoRA SFT のベースモデルに設定できます。
+- **Chat & Playground** では `POST /api/generate/stream` に `{"run_id":"sft","which":"best","chat":true,"prompt":"こんにちは"}` を渡すと候補確率付きの token イベントと終了時の done が届きます。ローカルで Ollama が起動していれば `GET /api/ollama/status` / `POST /api/ollama/generate` で直接比較できます。
 
 ## プリセット
 
@@ -147,6 +148,7 @@ uv run llm studio
 ```bash
 HF_HUB_OFFLINE=1 uv run --extra dev --extra hf pytest -q
 node --check src/small_llm/web/app.js
+node tests/posttrain_logic.cjs
 uv run --extra dev ruff check src tests
 ```
 
@@ -157,6 +159,7 @@ uv run --extra dev ruff check src tests
 Model Inspector の「量子化・エクスポート」でフルモデルの Run と latest / best を選びます。LoRA は先にマージしてください。学習時と同じ `data/tokenizer.json` が必要です。書き出しは CPU で行い、Web 版では学習・生成と同時に実行できません。
 
 ```bash
+uv run llm export --run-id pretrain --which latest --format gguf --precision q4_0 --export-name story-q4
 uv run llm export --run-id pretrain --which latest --format gguf --precision q8_0 --export-name story-q8
 uv run llm export --run-id pretrain --which best --format hf --precision f16 --export-name story-hf
 uv run llm export --run-id pretrain --format checkpoint --precision int8 --export-name story-int8
@@ -164,11 +167,11 @@ uv run llm export --run-id pretrain --format checkpoint --precision int8 --expor
 
 | 形式 | 精度 | 主なファイル |
 | --- | --- | --- |
-| GGUF v3 | f32 / f16 / q8_0 | model.gguf（Q8_0 は行幅が 32 の倍数のときのみ） |
+| GGUF v3 | f32 / f16 / q8_0 / q4_0 | model.gguf（Q8_0・Q4_0 は行幅が 32 の倍数のときのみ） |
 | Hugging Face Llama | f32 / f16 / bf16 | model.safetensors、設定、トークナイザー |
 | Studio | int8 | model.int8.pt、tokenizer.json |
 
-出力名は半角英数字と `_`、`-` の 1〜80 文字です。`exports/<出力名>/` に保存し、同名の出力は上書きしません。`POST /api/export` に CLI と同じ項目（キーは `run_id`、`which`、`format`、`precision`、`export_name`）を JSON で渡すと、CLI の標準出力と同じ `manifest.json` の内容を返します。`GET /api/exports` で新しい順に一覧できます。
+出力名は半角英数字と `_`、`-` の 1〜80 文字です。`exports/<出力名>/` に保存し、同名の出力は上書きしません。`POST /api/export` に CLI と同じ項目（キーは `run_id`、`which`、`format`、`precision`、`export_name`）を JSON で渡すと、CLI の標準出力と同じ `manifest.json` の内容を返します。`GET /api/exports` で新しい順に一覧でき、GGUF 出力は `GET /api/exports/{export_name}/ollama`（および Web UI の Ollama ガイド）で `Modelfile` と `ollama create` / `ollama run` / `ollama show` 手順を確認できます。
 
 削減率は共有重みを一度だけ数えた FP32 と、スケールを含む変換後の重みを比較します。実ファイルサイズは manifest を除く合計です。復元した重みのコサイン類似度は 1 に近く、最大絶対誤差は 0 に近いほど元の重みに忠実です。生成品質は別途確認してください。
 

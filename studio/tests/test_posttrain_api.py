@@ -359,7 +359,9 @@ def test_train_cli(monkeypatch, kind, config, options):
     monkeypatch.setattr(cli, kind.replace("-", "_"), calls.append)
     runner = CliRunner()
     help_result = runner.invoke(
-        cli.app, ["train", kind, "--help"], env={"NO_COLOR": "1", "COLUMNS": "180"}
+        cli.app,
+        ["train", kind, "--help"],
+        env={"NO_COLOR": "1", "COLUMNS": "180", "TERM": "dumb", "FORCE_COLOR": ""},
     )
     assert help_result.exit_code == 0 and "--dataset" in help_result.output
     result = runner.invoke(cli.app, ["train", kind, *options.split()])

@@ -642,4 +642,139 @@ async function checkEvalSuite() {
   assert.equal(field('error').textContent, '');
 }
 
-checkPlayground().then(checkRunComparisonRefresh).then(checkEvalSuite).catch((err) => { console.error(err); process.exitCode = 1; });
+async function checkDatasetInspector() {
+  const field = key => select('#dataset-' + key);
+  const trigger = { closest: () => null };
+  context.document.querySelectorAll = selector => selector === '.dataset-open' ? [trigger] : [];
+  field('dialog').showModal = () => {};
+  field('file').files = [];
+  field('options').options = [];
+  for (const key of ['error', 'status']) field(key).focus = () => {};
+  const settings = [field('context'), field('generation'), field('content')];
+  for (const input of settings) input.removeAttribute = key => { delete input[key]; };
+  field('inputs').querySelectorAll = () => settings.filter(input => input['aria-invalid']);
+  select('input[name="kind"]:checked').value = 'grpo';
+  elements.source.value = 'run';
+  elements.source_which.value = 'best';
+  elements.max_new_tokens.value = '3';
+  run("state.checkpoints = [{run_id:'run',which:'latest',config:{context_len:64}}, {run_id:'run',which:'best',config:{context_len:7}}]");
+  const requests = [];
+  const unsafe = '<img src=x onerror=alert(1)>';
+  const base = { context_len: 7, status: 'ok', inspected_rows: 2, preview: [], warnings: [], stats: {} };
+  let inspection;
+  context.fetch = async (url, options) => {
+    if (url === '/api/datasets') return Response.json({ datasets: [{ name: 'corpus', path: 'data/corpus.jsonl', bytes: 1 }] });
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    if (url.endsWith('/import')) return Response.json({ kind: body.kind, path: 'data/test.jsonl' });
+    for (const key of ['context_len', 'max_new_tokens']) {
+      if (body[key] === 0) return Response.json({ detail: { field: key, message: '範囲外' } }, { status: 422 });
+    }
+    const sample = JSON.stringify({ text: unsafe, prompt: unsafe, answer: '4', chosen: 'a', rejected: 'b',
+      messages: [{ role: 'assistant', content: unsafe }] });
+    return Response.json({ kind: body.kind, rows: 2, bytes: 99, preview: [{ line: 1, sample }], inspection });
+  };
+  run('bindDatasets()');
+  trigger.onclick();
+  const change = () => field('inputs').oninput();
+  const validate = () => field('validate').onclick();
+  field('name').value = 'test';
+  field('content').value = 'sample';
+  change();
+  const input = { kind: 'grpo', format: 'jsonl', content: 'sample' };
+  const pending = validate();
+  assert(field('validate').disabled);
+  await validate();
+  await pending;
+  assert.deepEqual(requests, [{ ...input, context_len: 7, max_new_tokens: 3 }]);
+  assert.equal(field('inspection').textContent, '');
+  assert(!field('save').disabled);
+  await field('save').onclick();
+  assert.deepEqual(requests.at(-1), { ...input, name: 'test', overwrite: false });
+  for (const setting of settings.slice(0, 2)) {
+    setting.value = '0';
+    change();
+    await validate();
+    assert.equal(setting['aria-invalid'], 'true');
+    assert(field('save').disabled);
+    setting.value = '';
+    change();
+    assert(!setting['aria-invalid']);
+  }
+  for (const reason of ['tokenizer_missing', 'tokenizer_invalid', 'tokenization_failed']) {
+    inspection = { ...base, status: 'unavailable', reason, inspected_rows: 0 };
+    await validate();
+    assert.deepEqual(requests.at(-1), input);
+    assert.match(field('inspection').textContent, /工程 2/);
+    assert(field('preview').textContent.includes(unsafe));
+    assert(!field('save').disabled);
+  }
+  const assertSafe = element => {
+    if (typeof element !== 'object') return;
+    assert.notEqual(element.tag, 'img');
+    assert(!Object.keys(element).some(key => /^on/i.test(key)));
+    element.children.forEach(assertSafe);
+  };
+  for (const [kind, code, metric, label] of [
+    ['grpo', 'grpo_context_exceeded', 'answer_tokens', '正解'],
+    ['sft', 'sft_truncated', 'target_tokens', '予測位置'],
+    ['dpo', 'dpo_identical_tokenized', 'chosen_minus_rejected', '長さの差'],
+    ['pretrain', 'pretrain_long_document', 'document_tokens', '学習窓より長い文書'],
+  ]) {
+    const kindChanged = field('kind').value !== kind;
+    if (kindChanged) field('context').value = '9';
+    field('kind').value = kind;
+    change();
+    if (kindChanged) assert.equal(field('context').value, '', 'reset context length on kind change');
+    assert.equal(field('preview').textContent + field('inspection').textContent, '');
+    assert(field('save').disabled);
+    const detail = { line: 1, warnings: [code], metrics: { [metric]: 14 } };
+    if (kind === 'sft') detail.mask = [
+      { start: 0, end: 4, state: 'masked', pieces: ['<|system|>', '<|user|>', '<|assistant|>', unsafe] },
+      { start: 7, end: 11, state: 'supervised', pieces: [
+        'æĿ±', 'Ġ', 'ãĤĪãĤįãģĹãģıãģĬé¡ĺãģĦãģĦãģŁãģĹãģ¾ãģĻ', 'a'.repeat(31) + 'ðŁĺĢb',
+      ] },
+      { start: 11, end: 12, state: 'truncated', pieces: ['<|eos|>'] },
+    ];
+    inspection = { ...base, status: 'partial', inspected_rows: 1, preview: [detail],
+      stats: { [metric]: { min: 14, max: 14, mean: 14, p95: 14 } }, warnings: [{ code, count: 1, lines: [1] }] };
+    if (kind === 'grpo') {
+      inspection.answer_formats = { integer: 1 };
+      field('generation').value = '5';
+    } else assert.equal(field('generation').value, '');
+    await validate();
+    if (kindChanged) assert(!('context_len' in requests.at(-1)));
+    assert(!field('save').disabled);
+    const summary = field('inspection').textContent;
+    assert(summary.includes(label) && summary.includes('P95') && summary.includes('全 2 件中 1 件を検査'));
+    assert(summary.includes('行番号 1'));
+    if (kind === 'grpo') assert(summary.includes('整数'));
+    if (kind === 'sft') {
+      const text = field('preview').textContent;
+      for (const part of ['教師対象外', '教師対象|', '切り詰め', '3 トークン省略', '2 トークン省略']) assert(text.includes(part));
+      const pieces = field('preview').children[0].children
+        .filter(item => item.className?.startsWith('inspection-mask '))
+        .flatMap(span => span.children.slice(1).map(piece => piece.textContent));
+      assert.deepEqual(pieces, [
+        '<|system|>', '<|user|>', '<|assistant|>', '<img·src=x·onerror=alert(1)>',
+        '東', '·', 'よろしくお願いいたします', 'a'.repeat(31) + '😀…', 'EOS',
+      ]);
+      assert(text.includes(unsafe));
+      assertSafe(field('preview'));
+    }
+  }
+  field('name').value = '';
+  change();
+  await validate();
+  assert(field('save').disabled);
+  field('overwrite').checked = true;
+  field('overwrite').onchange();
+  assert(!field('save').disabled);
+  field('context').value = '9';
+  change();
+  assert(field('save').disabled && !field('overwrite').checked);
+  assert.equal(field('inspection').textContent, '');
+}
+
+checkPlayground().then(checkRunComparisonRefresh).then(checkEvalSuite).then(checkDatasetInspector)
+  .catch((err) => { console.error(err); process.exitCode = 1; });

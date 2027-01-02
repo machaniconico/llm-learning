@@ -5498,6 +5498,82 @@ function openGuideTool(tool, question) {
 
 /* ================= データセットの取り込み ================= */
 
+const inspectionLabels = {
+  target_tokens: '予測位置', masked_tokens: '教師対象外', supervised_tokens: '教師対象',
+  truncated_tokens: '切り詰め', truncated_supervised_tokens: '切り詰めた教師対象',
+  prompt_tokens: 'プロンプト', chosen_tokens: '採用回答', rejected_tokens: '不採用回答',
+  chosen_minus_rejected: '長さの差（採用 − 不採用）', answer_tokens: '正解', document_tokens: '文書',
+  integer: '整数', decimal: '小数', single_line: 'その他の単行', multi_line: '複数行',
+  normalization_changed: '正規化で表記が変化',
+  sft_truncated: '末尾を切り詰め', sft_zero_supervised: '教師対象が残らない行（学習から除外）',
+  dpo_context_exceeded: '回答がコンテキスト長を超過', dpo_identical_tokenized: '両回答のトークン列が同一',
+  grpo_context_exceeded: 'プロンプトと生成分がコンテキスト長を超過',
+  pretrain_long_document: '学習窓より長い文書',
+};
+
+function inspectionList(values) {
+  const list = h('dl', { class: 'inspection-list' });
+  for (const [key, value] of Object.entries(values)) {
+    const display = typeof value === 'number' ? fmtInt(value)
+      : `最小 ${value.min} · 最大 ${value.max} · 平均 ${Number(value.mean.toFixed(2))} · P95 ${value.p95}`;
+    list.append(h('dt', null, inspectionLabels[key] ?? key), h('dd', null, display));
+  }
+  return list;
+}
+
+function renderInspection(panel, result, hf) {
+  const info = result.inspection;
+  panel.replaceChildren();
+  if (!info) return;
+  panel.append(h('h3', null, 'トークン検査'));
+  if (hf) panel.append(h('p', null, 'HF SFT のモデルとは異なる Studio のトークナイザーで検査します。'));
+  panel.append(h('p', null, 'コンテキスト長 ' + fmtInt(info.context_len),
+    info.max_new_tokens == null ? '' : ' · 最大生成トークン ' + fmtInt(info.max_new_tokens)));
+  if (info.status === 'unavailable') {
+    const message = info.reason === 'tokenizer_missing' ? '工程 2 でトークナイザーを作成してから再検証してください。'
+      : '工程 2 でトークナイザーを作り直してから再検証してください。';
+    panel.append(h('p', null, '検査できません。' + message));
+    return;
+  }
+  panel.append(h('p', null, `全 ${fmtInt(result.rows)} 件中 ${fmtInt(info.inspected_rows)} 件を検査`,
+    info.status === 'partial' ? '。処理上限を超えた行は集計に含みません。' : ''));
+  for (const { code, count, lines } of info.warnings) {
+    panel.append(h('p', { class: 'inspection-warning' }, inspectionLabels[code] ?? code,
+      ` · ${fmtInt(count)} 件（行番号 ${lines.join('、')}${count > lines.length ? ' ほか' : ''}）`));
+  }
+  if (info.inspected_rows) {
+    panel.append(h('h4', null, 'トークン数'), inspectionList(info.stats));
+    if (result.kind === 'pretrain') panel.append(h('p', null, '文書の分割・連結前の長さを使った目安です。'));
+    if (info.answer_formats) panel.append(h('h4', null, '正解の形式（件数）'), inspectionList(info.answer_formats));
+  }
+}
+
+function appendInspection(card, detail) {
+  if (!detail) return;
+  for (const code of detail.warnings) card.append(h('p', { class: 'inspection-warning' }, inspectionLabels[code] ?? code));
+  card.append(inspectionList(detail.metrics));
+  if (detail.answer_format) card.append(h('p', null, '正解の形式　', inspectionLabels[detail.answer_format]));
+  if (!detail.mask) return;
+  let end = 0;
+  const gap = start => {
+    if (start > end) card.append(h('p', null, fmtInt(start - end) + ' トークン省略'));
+  };
+  for (const span of detail.mask) {
+    gap(span.start);
+    const [label, style] = span.state === 'supervised' ? ['教師対象', 'mask-supervised']
+      : span.state === 'truncated' ? ['切り詰め', 'mask-truncated'] : ['教師対象外', 'mask-masked'];
+    card.append(h('div', { class: 'inspection-mask ' + style },
+      h('b', null, label, ` [${span.start}, ${span.end})`),
+      span.pieces.map(piece => {
+        const text = piece === '<|eos|>' ? 'EOS' : tokenLabel(piece);
+        const chars = [...text];
+        return h('span', null, chars.length > 32 ? chars.slice(0, 32).join('') + '…' : text);
+      })));
+    end = span.end;
+  }
+  gap(detail.metrics.target_tokens);
+}
+
 function datasetPreview(kind, { line, sample, truncated }, excerpt) {
   const card = h('div', { class: 'dataset-card' },
     h('strong', null, line + ' 行目' + (truncated ? '（抜粋）' : '')));
@@ -5533,6 +5609,11 @@ function bindDatasets() {
   const status = $('#dataset-status');
   const error = $('#dataset-error');
   const preview = $('#dataset-preview');
+  const inspection = $('#dataset-inspection');
+  const context = $('#dataset-context');
+  const generation = $('#dataset-generation');
+  let previousKind = kind.value;
+  let hf = false;
   const validate = $('#dataset-validate');
   const save = $('#dataset-save');
   const overwrite = $('#dataset-overwrite');
@@ -5584,6 +5665,13 @@ function bindDatasets() {
     save.hidden = false;
     overwrite.checked = false;
     preview.replaceChildren();
+    inspection.replaceChildren();
+    if (kind.value !== previousKind) {
+      context.value = '';
+      previousKind = kind.value;
+    }
+    $('#dataset-generation-field').hidden = kind.value !== 'grpo';
+    if (kind.value !== 'grpo') generation.value = '';
     error.textContent = '';
     if (changed) status.textContent = '入力が変わりました。再検証してください。';
     else if (!status.textContent) status.textContent = '保存前に形式を検証してください。';
@@ -5625,12 +5713,26 @@ function bindDatasets() {
     try {
       if (!saving) {
         const body = await readInput();
-        const result = await api('/api/datasets/validate', { body });
+        const request = { ...body };
+        for (const [key, field] of [['context_len', context], ['max_new_tokens', generation]]) {
+          if (field.validity?.badInput) {
+            const message = '検査設定には整数を入力してください。';
+            throw new ApiError(422, message, { [key]: message });
+          }
+          if (field.value) request[key] = Number(field.value);
+        }
+        const result = await api('/api/datasets/validate', { body: request });
         validated = body;
         status.replaceChildren(h('span', { class: 'dataset-success' }, '✓ 検証済み'),
           ' · ' + fmtInt(result.rows) + ' 件 · 保存時 ' + fmtBytes(result.bytes));
-        preview.replaceChildren(...result.preview.map(item =>
-          datasetPreview(body.kind, item, result.excerpts?.[item.line])));
+        renderInspection(inspection, result, hf && body.kind === 'sft');
+        preview.replaceChildren(...result.preview.map(item => {
+          const card = datasetPreview(body.kind, item, result.excerpts?.[item.line]);
+          const detail = result.inspection?.preview.find(row => row.line === item.line);
+          if (!detail && result.inspection?.status === 'partial') card.append(h('p', null, '処理上限のため未検査'));
+          else appendInspection(card, detail);
+          return card;
+        }));
       } else {
         const body = { ...validated, name: name.value || (corpus() ? 'corpus' : ''), overwrite: corpus() && overwrite.checked };
         saved = await api('/api/datasets/import', { body });
@@ -5640,6 +5742,7 @@ function bindDatasets() {
         validated = null;
         save.hidden = true;
         preview.replaceChildren();
+        inspection.replaceChildren();
         status.textContent = saved.path + (saved.replaced ? ' を置き換えました。' : ' を保存しました。');
         if (saved.kind === 'pretrain') {
           status.textContent += corpus() ? '工程 2 でトークナイザーを再学習してください。'
@@ -5658,7 +5761,9 @@ function bindDatasets() {
     } catch (err) {
       status.textContent = '';
       error.textContent = err.message;
-      if (err.fields?.name) name.setAttribute('aria-invalid', 'true');
+      if (err.fields?.context_len) context.setAttribute('aria-invalid', 'true');
+      else if (err.fields?.max_new_tokens) generation.setAttribute('aria-invalid', 'true');
+      else if (err.fields?.name) name.setAttribute('aria-invalid', 'true');
       else if (!saving && !file.files.length) content.setAttribute('aria-invalid', 'true');
       if (saving && corpus() && err.status === 409 && err.fields?.name) hasCorpus = true;
       error.focus();
@@ -5670,8 +5775,17 @@ function bindDatasets() {
 
   $('#f-dataset').addEventListener('focus', refreshList, { once: true });
   for (const trigger of $$('.dataset-open')) trigger.onclick = () => {
-    const current = trigger.closest('#guide-1') ? 'pretrain' : jobKind();
+    const fromGuide = trigger.closest('#guide-1');
+    const current = fromGuide ? 'pretrain' : jobKind();
+    hf = current === 'hf-sft';
+    const preset = fromGuide ? $('#guide-preset').value : $('input[name="preset"]:checked')?.value;
+    const checkpoint = state.checkpoints.find(item => item.run_id === $('#f-source').value.trim()
+      && item.which === $('#f-source_which').value);
+    context.value = (current === 'pretrain' ? presetConfig(preset)?.context_len
+      : hf ? null : checkpoint?.config?.context_len) ?? '';
+    generation.value = current === 'grpo' ? $('#f-max_new_tokens').value : '';
     kind.value = current === 'hf-sft' ? 'sft' : current;
+    previousKind = kind.value;
     format.value = kind.value === 'pretrain' ? 'txt' : 'jsonl';
     name.value = file.value = content.value = '';
     validated = saved = null;

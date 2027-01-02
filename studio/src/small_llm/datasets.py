@@ -37,8 +37,17 @@ def parse_request(raw: bytearray, *, saving: bool) -> dict:
     fields = {"kind", "format", "content", "content_b64"}
     if saving:
         fields.update(("name", "overwrite"))
+    else:
+        fields.update(("context_len", "max_new_tokens"))
     if not isinstance(body, dict) or body.keys() - fields:
         raise DatasetError("request", "リクエストの項目を確認してください。")
+    for field, limit in (("context_len", 2**53 - 1), ("max_new_tokens", 128)):
+        if field in body and (
+            type(body[field]) is not int or not 1 <= body[field] <= limit
+        ):
+            raise DatasetError(
+                "range", f"1 から {limit} までの整数を指定してください。", field=field
+            )
     return body
 
 

@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request as HTTPRequest
 from starlette.types import Receive, Scope, Send
 
-from . import datasets, kit, model_radar, ollama, paths
+from . import dataset_inspection, datasets, kit, model_radar, ollama, paths
 from .benchmark import benchmark_export
 from .config import (
     DATA,
@@ -838,6 +838,7 @@ def process_dataset(raw: bytearray, saving: bool):
     body = datasets.parse_request(raw, saving=saving)
     info, data = datasets.validate(body)
     if not saving:
+        info["inspection"] = dataset_inspection.inspect(body, info, data)
         return info
     try:
         with gpu_slot():

@@ -13,7 +13,7 @@ from .train_pretrain import Sampler, checkpoint, fit, load_model
 ROLES = {"system": SYSTEM, "user": USER, "assistant": ASSISTANT}
 
 
-def encode_chat(tok: Tokenizer, messages: list[dict], length: int) -> Batch:
+def chat_tokens(tok: Tokenizer, messages: list[dict]) -> tuple[list[int], list[int]]:
     ids = [BOS]
     labels = [-100]
     for msg in messages:
@@ -29,6 +29,11 @@ def encode_chat(tok: Tokenizer, messages: list[dict], length: int) -> Batch:
             labels.extend([*body, EOS])
         else:
             labels.extend([-100] * len(body))
+    return ids, labels
+
+
+def encode_chat(tok: Tokenizer, messages: list[dict], length: int) -> Batch:
+    ids, labels = chat_tokens(tok, messages)
     # Each target describes the next token, including the final answer EOS.
     x = ids[:-1][:length]
     y = labels[1 : length + 1]

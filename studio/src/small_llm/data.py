@@ -194,6 +194,10 @@ def read_split(path: Path, length: int, identity: str = "") -> np.memmap:
     return np.memmap(path, mode="r", dtype=dtype)
 
 
+def document_ids(tok: Tokenizer, text: str) -> list[int]:
+    return [BOS, *tok.encode(text).ids, EOS]
+
+
 def build_data(vocab_size: int = 8192) -> Tokenizer:
     corpus = DATA / "corpus.jsonl"
 
@@ -210,7 +214,7 @@ def build_data(vocab_size: int = 8192) -> Tokenizer:
     tok = train_tokenizer(texts(False), vocab_size)
     tok.save(str(TOKENIZER))
     for split in ("train", "val"):
-        chunks = ([BOS, *tok.encode(t).ids, EOS] for t in texts(split == "val") if t)
+        chunks = (document_ids(tok, t) for t in texts(split == "val") if t)
         write_split(DATA / f"{split}.bin", chunks, fingerprint(tok))
     return tok
 
@@ -251,6 +255,13 @@ def checked_text(row: dict, key: str) -> str:
     return value
 
 
+def dpo_fits(targets: list[int] | torch.Tensor, length: int) -> bool:
+    """Check one extra shifted target. Missing padding is implicitly masked."""
+    return (len(targets) <= length or int(targets[length]) == -100) and (
+        EOS in targets[: length + 1]
+    )
+
+
 def dpo_pairs(path: Path, tok: Tokenizer, length: int) -> list[tuple[Batch, Batch]]:
     from .train_sft import encode_chat
 
@@ -262,7 +273,7 @@ def dpo_pairs(path: Path, tok: Tokenizer, length: int) -> list[tuple[Batch, Batc
             for key in ("chosen", "rejected"):
                 msg = {"role": "assistant", "content": checked_text(row, key)}
                 x, y = encode_chat(tok, [user, msg], length + 1)
-                if y[-1] != -100 or not (y == EOS).any():
+                if not dpo_fits(y, length):
                     raise ValueError("answer exceeds context_len")
                 answers.append((x[:-1], y[:-1]))
             chosen, rejected = answers
@@ -277,6 +288,10 @@ def dpo_pairs(path: Path, tok: Tokenizer, length: int) -> list[tuple[Batch, Batc
 Problem = tuple[list[int], str]
 
 
+def grpo_fits(prompt_tokens: int, length: int, max_new_tokens: int) -> bool:
+    return prompt_tokens + max_new_tokens <= length
+
+
 def grpo_problems(
     path: Path, tok: Tokenizer, length: int, max_new_tokens: int
 ) -> list[Problem]:
@@ -284,7 +299,7 @@ def grpo_problems(
     for n, row in json_lines(path):
         try:
             prompt = prompt_ids(tok, checked_text(row, "prompt"), chat=True)
-            if len(prompt) + max_new_tokens > length:
+            if not grpo_fits(len(prompt), length, max_new_tokens):
                 raise ValueError("prompt plus generation exceeds context_len")
             rows.append((prompt, checked_text(row, "answer")))
         except ValueError as exc:

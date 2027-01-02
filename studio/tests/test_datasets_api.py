@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
+from tokenizers import normalizers
 
-from small_llm import datasets, server
+from small_llm import data, dataset_inspection, datasets, server, tokenizer, train_sft
 
 ROOT = "/api/datasets"
 JSON_HEADERS = {"Content-Type": "application/json"}
@@ -396,3 +397,261 @@ def test_supplementary_unicode_and_blank_lines(client):
     assert result.status_code == 201
     assert json.loads(CORPUS.read_bytes())["text"] == "\U0001f600"
     error(client.post(CHECK, json=file(raw + b"\r\n")), line=2)
+
+
+@pytest.fixture
+def tok(client):
+    DATA.mkdir(exist_ok=True)
+    model = tokenizer.train_tokenizer(["u", "a", "b"], 262)
+    model.normalizer = normalizers.NFKC()
+    model.save(str(tokenizer.TOKENIZER))
+    return model
+
+
+def upload(kind, *records):
+    return rows("\n".join(json.dumps(r) for r in records), kind)
+
+
+def inspect_upload(client, body, **options):
+    response = client.post(CHECK, json={**body, **options})
+    assert response.status_code == 200
+    result = response.json()
+    info = result["inspection"]
+    assert info["inspected_rows"] + info["skipped_rows"] == result["rows"]
+    return info
+
+
+@pytest.mark.parametrize(
+    "key,limit", [("context_len", 2**53 - 1), ("max_new_tokens", 128)]
+)
+@pytest.mark.parametrize("value", [True, "1", 1.5, None, 0, -1, "above", 1, "upper"])
+def test_inspection_options(client, tok, key, limit, value):
+    value = {"above": limit + 1, "upper": limit}.get(value, value)
+    body = upload("grpo", *[{"prompt": "u", "answer": "4"}] * 2)
+    request = {**body, key: value}
+    error(client.post(SAVE, json={**request, "name": "questions"}))
+    response = client.post(CHECK, json=request)
+    if type(value) is int and 1 <= value <= limit:
+        old = client.post(CHECK, json=body).json()
+        new = response.json()
+        assert old.pop("inspection")["max_new_tokens"] == 32
+        assert new.pop("inspection")[key] == value
+        assert old == new
+    else:
+        assert error(response)["field"] == key
+
+
+def chat(user="u", answer="a"):
+    return [{"role": "user", "content": user}, {"role": "assistant", "content": answer}]
+
+
+def test_inspection_sft_preserves_long_bytelevel_piece(client):
+    phrase = "よろしくお願いいたします"
+    tok = tokenizer.train_tokenizer([phrase] * 8, 320)
+    (expected,) = tok.encode(phrase).tokens
+    assert len(expected) == len(phrase.encode("utf-8")) == 36
+    DATA.mkdir(exist_ok=True)
+    tok.save(str(tokenizer.TOKENIZER))
+
+    body = upload("sft", {"messages": chat(answer=phrase)})
+    spans = inspect_upload(client, body)["preview"][0]["mask"]
+    piece = next(span for span in spans if span["state"] == "supervised")["pieces"][0]
+    assert piece == expected
+    assert tok.decoder.decode([piece]) == phrase
+
+
+@pytest.mark.parametrize("length,remaining", [(3, 0), (4, 1), (5, 2)])
+def test_inspection_sft(client, tok, length, remaining):
+    records = [
+        {"messages": chat()},
+        {"messages": [{"role": "system", "content": "s"}, *chat(), *chat()]},
+        {"messages": chat("longer")},
+    ]
+    body = upload("sft", *records)
+    info = inspect_upload(client, body, context_len=length)
+    first = info["preview"][0]
+    assert first["metrics"] == {
+        "target_tokens": 5,
+        "masked_tokens": 3,
+        "supervised_tokens": remaining,
+        "truncated_tokens": 5 - length,
+        "truncated_supervised_tokens": 2 - remaining,
+    }
+    assert first["mask"][-1]["pieces"][-1] == "<|eos|>"
+    assert first["mask"][-1]["state"] == ("supervised" if length == 5 else "truncated")
+    for record, detail in zip(records, info["preview"], strict=True):
+        _, y = train_sft.encode_chat(tok, record["messages"], length)
+        states = [span["state"] for span in detail["mask"] for _ in span["pieces"]]
+        assert states[:length] == ["masked" if t == -100 else "supervised" for t in y]
+        assert ("sft_zero_supervised" in detail["warnings"]) == bool((y == -100).all())
+    path = Path("train.jsonl")
+    path.write_text(body["content"])
+    if remaining:
+        assert len(train_sft.examples(path, tok, length)) == 1
+    else:
+        with pytest.raises(ValueError, match="no supervised"):
+            train_sft.examples(path, tok, length)
+
+
+@pytest.mark.parametrize(
+    "chosen,rejected,length,warning",
+    [
+        ("a", "b", 4, "context_exceeded"),
+        ("a", "b", 5, None),
+        ("aa", "b", 5, "context_exceeded"),
+        ("a", "bb", 5, "context_exceeded"),
+        ("Ａ", "A", 5, "identical_tokenized"),
+        ("Ａ", "A", 4, "context_exceeded"),
+    ],
+)
+def test_inspection_dpo(client, tok, chosen, rejected, length, warning):
+    row = {"prompt": "u", "chosen": chosen, "rejected": rejected}
+    body = upload("dpo", row, row)
+    detail = inspect_upload(client, body, context_len=length)["preview"][0]
+    assert detail["metrics"] == {
+        "prompt_tokens": 4,
+        "chosen_tokens": len(chosen) + 1,
+        "rejected_tokens": len(rejected) + 1,
+        "chosen_minus_rejected": len(chosen) - len(rejected),
+    }
+    assert detail["warnings"] == (["dpo_" + warning] if warning else [])
+    path = Path("pairs.jsonl")
+    path.write_text(body["content"])
+    if warning:
+        with pytest.raises(
+            ValueError,
+            match="exceeds" if warning == "context_exceeded" else "identical",
+        ):
+            data.dpo_pairs(path, tok, length)
+    else:
+        assert len(data.dpo_pairs(path, tok, length)) == 2
+
+
+@pytest.mark.parametrize("length", [6, 7])
+def test_inspection_grpo(client, tok, length):
+    body = upload(
+        "grpo", *({"prompt": "u", "answer": a} for a in ["４", "-1.5", "東京", "a\nb"])
+    )
+    info = inspect_upload(client, body, context_len=length, max_new_tokens=3)
+    assert info["answer_formats"] == {
+        "integer": 1,
+        "decimal": 1,
+        "single_line": 1,
+        "multi_line": 1,
+        "normalization_changed": 1,
+    }
+    assert info["preview"][0]["answer_format"] == "integer"
+    assert info["stats"]["prompt_tokens"]["min"] == 4
+    path = Path("problems.jsonl")
+    path.write_text(body["content"])
+    if length == 6:
+        assert info["warnings"] == [
+            {"code": "grpo_context_exceeded", "count": 4, "lines": [1, 2, 3, 4]}
+        ]
+        with pytest.raises(ValueError, match="exceeds"):
+            data.grpo_problems(path, tok, length, 3)
+    else:
+        assert info["warnings"] == []
+        assert len(data.grpo_problems(path, tok, length, 3)) == 4
+
+
+@pytest.mark.parametrize("text", ["aa", "aaa", "<|eos|>"])
+def test_inspection_pretrain(client, tok, text):
+    for body in ({**TXT, "content": text}, upload("pretrain", {"text": text})):
+        info = inspect_upload(client, body, context_len=3)
+        size = len(tok.encode(text).ids) + 2
+        assert info["stats"]["document_tokens"]["max"] == size
+        assert info["preview"][0]["warnings"] == (
+            ["pretrain_long_document"] if size > 4 else []
+        )
+
+
+def test_inspection_recovery(client, monkeypatch):
+    with server.gpu:
+        missing = inspect_upload(client, TXT)
+    assert missing == {
+        "status": "unavailable",
+        "reason": "tokenizer_missing",
+        "context_len": 512,
+        "max_new_tokens": None,
+        "inspected_rows": 0,
+        "skipped_rows": 1,
+        "stats": {},
+        "warnings": [],
+        "preview": [],
+        "answer_formats": None,
+    }
+    assert not DATA.exists()
+    DATA.mkdir()
+    model = tokenizer.train_tokenizer(["a"], 262)
+    for broken in ("{", model.to_str().replace("<|bos|>", "wrong")):
+        tokenizer.TOKENIZER.write_text(broken)
+        assert inspect_upload(client, TXT)["reason"] == "tokenizer_invalid"
+    model.save(str(tokenizer.TOKENIZER))
+    assert inspect_upload(client, TXT)["status"] == "ok"
+
+    class Broken:
+        def encode(self, text):
+            if text == "b":
+                raise RuntimeError("private path")
+            return model.encode(text)
+
+    monkeypatch.setattr(dataset_inspection, "load_tokenizer", Broken)
+    failed = inspect_upload(client, upload("pretrain", {"text": "a"}, {"text": "b"}))
+    assert failed == dict(missing, reason="tokenization_failed", skipped_rows=2)
+
+
+def test_inspection_limits(client, tok, monkeypatch):
+    body = upload("pretrain", *({"text": "a" * i} for i in range(1, 22)))
+    info = inspect_upload(client, body, context_len=1)
+    assert info["stats"]["document_tokens"] == {
+        "min": 3,
+        "max": 23,
+        "mean": 13,
+        "p95": 22,
+    }
+    assert info["warnings"] == [
+        {"code": "pretrain_long_document", "count": 21, "lines": list(range(1, 21))}
+    ]
+    long = upload("sft", {"messages": chat("u" * 200, "a" * 200)})
+    spans = inspect_upload(client, long, context_len=100)["preview"][0]["mask"]
+    positions = [i for s in spans for i in range(s["start"], s["end"])]
+    assert len(set(positions)) == len(positions) == 128
+    assert {0, 99, 100, 202} <= set(positions)
+    monkeypatch.setattr(dataset_inspection, "ROW_BYTES", 2)
+    monkeypatch.setattr(dataset_inspection, "TOTAL_BYTES", 3)
+    body = upload("pretrain", *({"text": t} for t in ["aa", "あ", "a", "a"]))
+    partial = inspect_upload(client, body)
+    assert partial["status"] == "partial" and partial["reason"] == "budget_exceeded"
+    assert [r["line"] for r in partial["preview"]] == [1, 3]
+    error(client.post(CHECK, json=rows(body["content"] + "\nbad")), line=5)
+    pair = {"prompt": "u", "chosen": "a", "rejected": "b"}
+    body = upload("dpo", pair, pair)
+    for key in ("ROW_BYTES", "TOTAL_BYTES", "ROW_CALLS", "TOTAL_CALLS"):
+        monkeypatch.setattr(dataset_inspection, key, 4)
+    assert inspect_upload(client, body)["inspected_rows"] == 1
+    for key in ("ROW_BYTES", "TOTAL_BYTES", "ROW_CALLS", "TOTAL_CALLS"):
+        with monkeypatch.context() as patch:
+            patch.setattr(dataset_inspection, key, 3)
+            empty = inspect_upload(client, body)
+            assert empty["status"] == "partial" and empty["inspected_rows"] == 0
+            assert not empty["stats"] and not empty["preview"]
+
+
+def test_multiturn_mask_matches_training(client, tok):
+    messages = [{"role": "system", "content": "s"}, *chat(), *chat("user", "reply")]
+    body = upload("sft", {"messages": messages})
+    for length in (8, 16, 40):
+        _, y = train_sft.encode_chat(tok, messages, length)
+        detail = inspect_upload(client, body, context_len=length)["preview"][0]
+        assert detail["metrics"]["supervised_tokens"] == int((y != -100).sum())
+        for span in detail["mask"]:
+            for i in range(span["start"], span["end"]):
+                expected = (
+                    "truncated"
+                    if i >= length
+                    else "masked"
+                    if y[i] == -100
+                    else "supervised"
+                )
+                assert span["state"] == expected

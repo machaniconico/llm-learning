@@ -695,6 +695,102 @@
         </div>
         <div id="eval-preview" class="stack" tabindex="-1" hidden></div>
       </section>
+      <section class="panel stack" id="eval-suite-panel" aria-labelledby="eval-suite-title">
+        <div class="export-heading">
+          <div>
+            <h2 id="eval-suite-title">プロンプト集でモデルを比較</h2>
+            <p class="hint">同じケースでチェックポイントと Ollama の回答を採点します。</p>
+          </div>
+          <button class="btn" id="eval-suite-refresh" type="button">一覧を更新</button>
+        </div>
+        <div class="suite-catalog-status" role="status" aria-atomic="false">
+          <p class="hint" id="eval-suite-checkpoints-status">チェックポイントを読み込み中…</p>
+          <p class="hint" id="eval-suite-ollama-status">Ollama の接続を確認中…</p>
+          <p class="hint" id="eval-suite-checkpoints-removed"></p>
+          <p class="hint" id="eval-suite-ollama-removed"></p>
+          <p class="hint" id="eval-suite-catalog-status">ケース集と入力上限を読み込み中…</p>
+        </div>
+        <form id="eval-suite-form" class="stack" aria-labelledby="eval-suite-title" aria-busy="false" novalidate>
+          <fieldset class="stack">
+            <legend>比較するモデル</legend>
+            <div class="suite-target-picker">
+              <label class="field"><span>モデル候補</span>
+                <select id="eval-suite-target" aria-describedby="eval-suite-target-count eval-suite-target-error" disabled>
+                  <option value="">モデルを選択</option>
+                </select>
+              </label>
+              <button class="btn" id="eval-suite-add" type="button" disabled>モデルを追加</button>
+            </div>
+            <p class="hint" id="eval-suite-target-count" role="status">選択済み 0 件</p>
+            <ul id="eval-suite-targets" aria-label="選択済みモデル" hidden></ul>
+            <p class="error" id="eval-suite-target-error" role="alert"></p>
+          </fieldset>
+          <fieldset class="stack">
+            <legend>評価ケース</legend>
+            <div class="suite-fields">
+              <label class="field"><span>入力元</span>
+                <select id="eval-suite-source">
+                  <option value="preset">内蔵プリセット</option>
+                  <option value="jsonl">サーバー上の JSONL</option>
+                  <option value="cases">ケースの JSON 配列</option>
+                </select>
+              </label>
+              <label class="field" id="eval-suite-source-preset"><span>プリセット</span>
+                <select id="eval-suite-preset" aria-describedby="eval-suite-preset-info eval-suite-source-error" disabled>
+                  <option value="">読み込み中…</option>
+                </select>
+                <small id="eval-suite-preset-info" class="hint"></small>
+              </label>
+              <label class="field" id="eval-suite-source-jsonl" hidden><span>JSONL パス（data/ からの相対パス）</span>
+                <input id="eval-suite-jsonl" type="text" placeholder="cases/quick-qa.jsonl" aria-describedby="eval-suite-jsonl-info eval-suite-source-error" disabled>
+                <small class="hint" id="eval-suite-jsonl-info"></small>
+              </label>
+              <label class="field suite-wide" id="eval-suite-source-cases" hidden><span>ケースの JSON 配列</span>
+                <textarea id="eval-suite-cases" rows="4" spellcheck="false" aria-describedby="eval-suite-cases-info eval-suite-source-error" disabled></textarea>
+                <small class="hint" id="eval-suite-cases-info"></small>
+                <small class="hint">入力例 <code>[{"id":"math","prompt":"1+1 は？","rule":{"type":"exact","expected":"2"}}]</code></small>
+              </label>
+            </div>
+            <p class="error" id="eval-suite-source-error" role="alert"></p>
+          </fieldset>
+          <fieldset class="stack">
+            <legend>生成設定</legend>
+            <div class="suite-fields suite-settings">
+              <label class="field"><span id="eval-suite-token-label">最大生成トークン数</span>
+                <input id="eval-suite-tokens" type="number" min="1" step="1" value="32" aria-describedby="eval-suite-tokens-error">
+              </label>
+              <label class="check"><input type="checkbox" id="eval-suite-chat" checked>チェックポイントにチャット形式を使う</label>
+            </div>
+            <p class="error" id="eval-suite-tokens-error" role="alert"></p>
+          </fieldset>
+          <div class="suite-actions">
+            <button class="btn btn-primary" id="eval-suite-submit" type="submit">比較評価を実行</button>
+          </div>
+        </form>
+        <p id="eval-suite-status" role="status"></p>
+        <div id="eval-suite-error" role="alert"></div>
+        <section id="eval-suite-results" class="stack" aria-labelledby="eval-suite-results-title" hidden>
+          <h3 id="eval-suite-results-title">モデル別の集計</h3>
+          <div class="table-scroll" id="eval-suite-summary-scroll" role="region" aria-labelledby="eval-suite-results-title" tabindex="0">
+            <table role="table" aria-labelledby="eval-suite-results-title">
+              <thead role="rowgroup"><tr role="row">
+                <th scope="col" role="columnheader">モデル</th>
+                <th scope="col" role="columnheader">合格率</th>
+                <th scope="col" role="columnheader">合格 / 全件</th>
+                <th scope="col" role="columnheader">不合格</th>
+                <th scope="col" role="columnheader">エラー</th>
+              </tr></thead>
+              <tbody id="eval-suite-summary" role="rowgroup"></tbody>
+            </table>
+          </div>
+          <div class="suite-actions suite-downloads" role="group" aria-label="比較評価レポート">
+            <button class="btn" type="button" id="eval-suite-json" disabled>JSON をダウンロード</button>
+            <button class="btn" type="button" id="eval-suite-markdown" disabled>Markdown をダウンロード</button>
+          </div>
+          <h3 id="eval-suite-cases-title">ケース別の回答</h3>
+          <div id="eval-suite-details" class="stack"></div>
+        </section>
+      </section>
       <div class="insp-layout">
         <div class="panel arch-panel">
           <h2 id="arch-title">アーキテクチャ</h2>

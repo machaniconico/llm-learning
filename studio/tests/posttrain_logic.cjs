@@ -8,16 +8,23 @@ const html = asset('index.html');
 const elements = {};
 const groups = [...html.matchAll(/data-for="([^"]+)"/g)].map((match) => ({ dataset: { for: match[1] } }));
 const nodes = new Map();
-function node() {
+function node(tag) {
+  const events = new Map();
   return {
-    dataset: {}, children: [],
-    append(...items) { this.children.push(...items); },
+    tag, dataset: {}, children: [],
+    append(...items) {
+      this.children.push(...items);
+      for (const item of items) if (item && typeof item === 'object') item.parentNode = this;
+    },
+    remove() { this.parentNode.children = this.parentNode.children.filter((item) => item !== this); },
     setAttribute(key, value) { this[key] = value; },
-    replaceChildren(...items) { this.children = items; },
+    replaceChildren(...items) { this.children = []; this.append(...items); },
     get textContent() { return this.children.map((item) => item.textContent ?? item).join('|'); },
     set textContent(value) { this.children = [value]; },
     querySelector() { return null; },
-    addEventListener() {},
+    addEventListener(type, listener) { events.set(type, listener); },
+    fire(type) { return events.get(type)?.({ preventDefault() {}, currentTarget: this, target: this }); },
+    set innerHTML(value) { throw new Error('Unexpected HTML insertion: ' + value); },
   };
 }
 function select(selector) {
@@ -403,4 +410,236 @@ async function checkRunComparisonRefresh() {
   assert.equal(bRequests[0].signal.aborted, false);
 }
 
-checkPlayground().then(checkRunComparisonRefresh).catch((err) => { console.error(err); process.exitCode = 1; });
+async function checkEvalSuite() {
+  const field = (name) => select('#eval-suite-' + name);
+  const catalog = {
+    presets: [{ name: 'basic-qa', label: '基本 QA', description: '基本問題', case_count: 5 }],
+    limits: { max_targets: 4, max_cases: 20, max_prompt_chars: 4096, max_pattern_chars: 256, max_tokens: 128, max_jsonl_bytes: 1048576 },
+  };
+  const ckpts = [
+    { run_id: 'small', which: 'latest', step: 1 }, { run_id: 'small', which: 'best', step: 2 },
+    { run_id: 'other', which: 'latest', step: 3 }, { run_id: 'extra', which: 'latest', step: 4 },
+    { run_id: 'adapter', which: 'HF' },
+  ];
+  const dangerous = '<img src=x onerror=alert(1)>\n<script>alert(1)</script>';
+  const model = 'qwen2.5:0.5b';
+  const inline = [{ id: 'math', prompt: '1+1 は？', rule: { type: 'exact', expected: '2' } }];
+  const post = [];
+  let nextPost;
+  let getOllama = () => Response.json({ available: true, models: [{ name: ' ' + model + ' ' }, { name: model }] });
+  let getCatalog = () => Response.json(catalog);
+  context.fetch = (url, options) => {
+    assert(options.method === (url === '/api/eval-suite' ? 'POST' : 'GET'));
+    if (url === '/api/eval-suite/presets') return getCatalog();
+    if (url === '/api/ollama/status') return getOllama();
+    assert.equal(url, '/api/eval-suite');
+    post.push(JSON.parse(options.body));
+    return nextPost();
+  };
+  const downloads = [];
+  context.Blob = Blob;
+  context.URL = {
+    createObjectURL(blob) { downloads.push({ blob }); return 'blob:report'; },
+    revokeObjectURL() {},
+  };
+  context.setTimeout = () => {};
+  context.document.body = node('body');
+  const createElement = context.document.createElement;
+  context.document.createElement = (tag) => {
+    const el = createElement(tag);
+    if (tag === 'a') el.click = () => { downloads.at(-1).name = el.download; };
+    return el;
+  };
+  field('source').value = 'preset';
+  field('preset').value = 'basic-qa';
+  field('tokens').valueAsNumber = 32;
+  field('chat').checked = true;
+  run('bindEvalSuite()');
+  const refreshCheckpointsFixture = (list) => {
+    context.checkpointsFixture = list;
+    run('state.checkpoints = checkpointsFixture; syncEvalSuiteCheckpoints({ status: "fulfilled" })');
+  };
+  refreshCheckpointsFixture(ckpts);
+  const add = (id) => {
+    field('target').value = id;
+    field('target').fire('change');
+    field('add').fire('click');
+  };
+  const remove = (index) => field('targets').children[index].children[1].fire('click');
+  const source = (kind) => {
+    field('source').value = kind;
+    field('source').fire('change');
+    for (const id of ['preset', 'jsonl', 'cases']) {
+      assert.equal(field('source-' + id).hidden, id !== kind);
+      if (id !== kind) assert.equal(field(id).disabled, true);
+    }
+  };
+  const submit = () => field('form').fire('submit');
+  const refresh = () => run('refreshEvalSuiteLists()');
+
+  getCatalog = () => Response.json({ detail: 'catalog unavailable' }, { status: 500 });
+  getOllama = () => Response.json({ available: false, models: [], error: 'offline fixture' });
+  await refresh();
+  assert.match(field('catalog-status').textContent, /一覧を更新.*catalog unavailable/);
+  assert.match(field('ollama-status').textContent, /接続できません.*offline fixture/);
+  getCatalog = () => Response.json({});
+  await refresh();
+  assert.match(field('catalog-status').textContent, /応答形式が不正/);
+  await submit();
+  assert.equal(post.length, 0);
+  getCatalog = () => Response.json(catalog);
+  await refresh();
+  assert.match(field('token-label').textContent, /128/);
+
+  const cp = { kind: 'checkpoint', run_id: 'small', which: 'best' };
+  const ol = { kind: 'ollama', model };
+  const cpId = 'checkpoint:small/best';
+  const olId = 'ollama:' + model;
+  nextPost = () => Response.json({ detail: 'GPU busy' }, { status: 409 });
+  add(cpId);
+  await submit();
+  assert.deepEqual(post.at(-1), { targets: [cp], source: { kind: 'preset', name: 'basic-qa' }, max_tokens: 32, chat: true });
+  assert.match(field('error').textContent, /GPU は使用中/);
+
+  let settleOld;
+  getOllama = () => new Promise((resolve) => { settleOld = resolve; });
+  const oldRefresh = refresh();
+  getOllama = () => Response.json({ available: true, models: [{ name: ' ' + model + ' ' }, { name: model }] });
+  await refresh();
+  settleOld(Response.json({ available: true, models: [] }));
+  await oldRefresh;
+  assert.match(field('ollama-status').textContent, /1 件/);
+
+  remove(0);
+  add(olId);
+  add(cpId);
+  add(cpId);
+  assert.match(field('target-error').textContent, /追加済み/);
+  assert.equal(field('target')['aria-invalid'], 'true');
+  add('checkpoint:small/latest');
+  add('checkpoint:other/latest');
+  add('checkpoint:extra/latest');
+  assert.match(field('target-error').textContent, /4 件まで/);
+  assert.equal(field('targets').children.length, 4);
+  const first = field('targets').children[0];
+  const second = field('targets').children[1];
+  await refresh();
+  refreshCheckpointsFixture([{ ...ckpts[1], step: 8 }, ckpts[2], ckpts[3]]);
+  assert.equal(field('targets').children.length, 3);
+  assert.equal(field('targets').children[0], first);
+  assert.equal(field('targets').children[1], second);
+  assert.match(second.textContent, /best \(step 8\)/);
+  assert.match(field('checkpoints-removed').textContent, /small \/ latest/);
+  remove(2);
+
+  field('cases').value = JSON.stringify(inline);
+  field('jsonl').value = 'cases/quick-qa.jsonl';
+  field('chat').checked = false;
+  const common = { targets: [ol, cp], max_tokens: 32, chat: false };
+  for (const [kind, payload] of [
+    ['preset', { name: 'basic-qa' }], ['jsonl', { path: 'cases/quick-qa.jsonl' }], ['cases', { cases: inline }],
+  ]) {
+    source(kind);
+    await submit();
+    assert.deepEqual(post.at(-1), { ...common, source: { kind, ...payload } });
+  }
+  const beforeInvalid = post.length;
+  for (const value of ['', '{', '{}', '[]', JSON.stringify(Array(21).fill(inline[0])), JSON.stringify([...inline, ...inline])]) {
+    field('cases').value = value;
+    await submit();
+    assert.equal(field('cases')['aria-invalid'], 'true');
+  }
+  field('cases').value = JSON.stringify([{ ...inline[0], prompt: '𠮷'.repeat(4097) }]);
+  await submit();
+  assert.match(field('source-error').textContent, /4096 文字/);
+  field('cases').value = JSON.stringify(inline);
+  field('tokens').valueAsNumber = 129;
+  await submit();
+  assert.match(field('tokens-error').textContent, /128/);
+  assert.equal(post.length, beforeInvalid);
+  field('tokens').valueAsNumber = 32;
+
+  field('json').fire('click');
+  field('markdown').fire('click');
+  assert.equal(downloads.length, 0);
+  const result = {
+    source: { kind: 'cases' }, settings: { max_tokens: 32, chat: false, checkpoint_greedy: true, ollama_temperature: 0 },
+    targets: [
+      { ...ol, id: olId, summary: { total: 2, passed: 2, failed: 0, errors: 0, pass_rate: 1 } },
+      { ...cp, id: cpId, step: 8, device: 'cpu', summary: { total: 2, passed: 0, failed: 1, errors: 1, pass_rate: 0 } },
+    ],
+    cases: [
+      { ...inline[0], prompt: dangerous, answers: [
+        { target_id: olId, text: dangerous, status: 'pass', error: null },
+        { target_id: cpId, text: '', status: 'fail', error: null },
+      ] },
+      { ...inline[0], id: 'next', answers: [
+        { target_id: olId, text: '2', status: 'pass', error: null },
+        { target_id: cpId, text: null, status: 'error', error: { code: 'prompt_context', message: 'No room' } },
+      ] },
+    ],
+  };
+  const report = { result, markdown: '# API からのレポート\n' };
+  let finish;
+  nextPost = () => new Promise((resolve) => { finish = resolve; });
+  const pending = submit();
+  await submit();
+  assert.equal(post.length, beforeInvalid + 1);
+  assert.equal(field('form')['aria-busy'], 'true');
+  assert.equal(field('submit')['aria-disabled'], 'true');
+  assert.match(field('status').textContent, /実行中/);
+  finish(Response.json(report));
+  await pending;
+  assert.equal(field('form')['aria-busy'], 'false');
+  assert.match(field('status').textContent, /完了/);
+  assert.equal(field('results').hidden, false);
+  assert.deepEqual(field('summary').children.map((row) => row.children.map((cell) => cell.textContent)), [
+    ['Ollama · ' + model, '100.0%', '2 / 2', '0', '0'],
+    ['チェックポイント · small / best (step 8)', '0.00%', '0 / 2', '1', '1'],
+  ]);
+  for (const row of field('summary').children) {
+    assert.deepEqual(row.children.slice(1).map((cell) => cell['data-label']), ['合格率', '合格 / 全件', '不合格', 'エラー']);
+  }
+  const [firstCase, secondCase] = field('details').children;
+  assert.match(firstCase.textContent, /^math\|プロンプト/);
+  assert.match(secondCase.textContent, /^next\|プロンプト/);
+  const [firstAnswer, secondAnswer] = firstCase.children[2].children;
+  assert.equal(firstAnswer.children[2].tag, 'pre');
+  assert.deepEqual(firstAnswer.children[2].children, [dangerous]);
+  assert.match(secondAnswer.textContent, /small.*不合格.*空欄/);
+  assert.match(secondCase.textContent, /合格.*エラー.*prompt_context.*No room/);
+  field('json').fire('click');
+  field('markdown').fire('click');
+  assert.deepEqual(downloads.map(({ name }) => name), ['eval-suite.json', 'eval-suite.md']);
+  assert.equal(await downloads[0].blob.text(), JSON.stringify(result, null, 2));
+  assert.equal(await downloads[1].blob.text(), report.markdown);
+
+  for (const [status, detail, message] of [
+    [422, [{ loc: ['body', 'source', 'cases', 0, 'rule'], msg: 'Bad rule' }], /入力内容.*Bad rule/],
+    [409, 'GPU busy', /GPU は使用中/],
+    [502, 'Bad Ollama response', /Ollama の応答/],
+    [503, 'Ollama unavailable', /Ollama に接続できない/],
+  ]) {
+    nextPost = () => Response.json({ detail }, { status });
+    const attempt = submit();
+    assert.equal(field('results').hidden, true);
+    assert.equal(field('json').disabled, true);
+    assert.equal(field('markdown').disabled, true);
+    await attempt;
+    assert.match(field('error').textContent, message);
+    if (status === 422) assert.equal(field('cases')['aria-invalid'], 'true');
+    assert.equal(field('cases').value, JSON.stringify(inline));
+    assert.equal(field('jsonl').value, 'cases/quick-qa.jsonl');
+    assert.equal(field('submit')['aria-disabled'], 'false');
+    assert.deepEqual(post.at(-1), { ...common, source: { kind: 'cases', cases: inline } });
+    field('json').fire('click');
+    field('markdown').fire('click');
+  }
+  assert.equal(downloads.length, 2);
+  nextPost = () => Response.json(report);
+  await submit();
+  assert.equal(field('results').hidden, false);
+  assert.equal(field('error').textContent, '');
+}
+
+checkPlayground().then(checkRunComparisonRefresh).then(checkEvalSuite).catch((err) => { console.error(err); process.exitCode = 1; });

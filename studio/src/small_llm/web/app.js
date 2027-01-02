@@ -294,6 +294,7 @@ function selectTab(name, focus = false, { keepCheckpoints = false } = {}) {
     $(`#panel-${id}`).hidden = !active;
     if (active && focus) tab.focus();
   }
+  if (name === 'inspector' && !evalSuite.revision) refreshEvalSuiteLists();
   if (name === 'radar') loadRadar();
   if (name === 'tokenizer') initializeTokenizer();
   else pauseBpe();
@@ -2075,6 +2076,7 @@ async function refreshCheckpoints() {
   const previousAttentionKey = attentionSelect.value;
   const previousAttentionStep = state.checkpoints.find((c) => ckptKey(c) === previousAttentionKey)?.step;
   state.checkpoints = [...list, ...adapters];
+  syncEvalSuiteCheckpoints(custom);
   updateGuideSources(list);
   syncGuideControls();
   renderJobMethod();
@@ -3596,6 +3598,369 @@ function bindEvaluation() {
   });
 }
 
+/* ================= プロンプト集の比較評価 ================= */
+
+const suiteEl = (id) => $('#eval-suite-' + id);
+const evalSuite = {
+  revision: 0, catalog: null, running: false, report: null,
+  candidates: { checkpoint: new Map(), ollama: new Map() },
+  selected: new Map(), pickerKey: '',
+};
+const suiteTargetId = (target) => target.kind === 'checkpoint'
+  ? 'checkpoint:' + ckptKey(target) : 'ollama:' + target.model;
+const suiteTargetLabel = (target, label = target.kind === 'checkpoint' ? checkpointLabel(target) : target.model) =>
+  (target.kind === 'checkpoint' ? 'チェックポイント · ' : 'Ollama · ') + label;
+
+function suiteMessage(id, message) {
+  const el = suiteEl(id);
+  if (el.textContent !== message) el.textContent = message;
+}
+
+function syncSuiteTargets() {
+  const picker = suiteEl('target');
+  const candidates = evalSuite.candidates;
+  const groups = Object.entries(candidates).map(([kind, entries]) => [kind, [...entries]]);
+  const key = JSON.stringify(groups);
+  if (key !== evalSuite.pickerKey) {
+    const previous = picker.value;
+    picker.replaceChildren(h('option', { value: '' }, 'モデルを選択'),
+      ...groups.filter(([, entries]) => entries.length).map(([kind, entries]) =>
+        h('optgroup', { label: kind === 'checkpoint' ? 'チェックポイント' : 'Ollama' },
+          entries.map(([id, { label }]) => h('option', { value: id }, label)))));
+    picker.value = candidates.checkpoint.has(previous) || candidates.ollama.has(previous) ? previous : '';
+    evalSuite.pickerKey = key;
+  }
+  picker.disabled = !candidates.checkpoint.size && !candidates.ollama.size;
+  suiteEl('add').disabled = !picker.value;
+  suiteEl('targets').hidden = !evalSuite.selected.size;
+  const limit = evalSuite.catalog?.limits.max_targets;
+  suiteMessage('target-count', `選択済み ${evalSuite.selected.size}${limit ? ` / ${limit}` : ''} 件`);
+}
+
+function removeSuiteTarget(id) {
+  const item = evalSuite.selected.get(id);
+  const focused = document.activeElement === item.remove;
+  const items = [...evalSuite.selected.values()];
+  const index = items.indexOf(item);
+  const neighbor = items[index + 1] ?? items[index - 1];
+  evalSuite.selected.delete(id);
+  item.row.remove();
+  syncSuiteTargets();
+  if (focused) (neighbor?.remove ?? (suiteEl('target').disabled ? suiteEl('refresh') : suiteEl('target'))).focus();
+}
+
+function updateSuiteCandidates(kind, entries) {
+  const candidates = new Map(entries.map((entry) => [suiteTargetId(entry.target), entry]));
+  evalSuite.candidates[kind] = candidates;
+  const vanished = [...evalSuite.selected].filter(([id, item]) => item.target.kind === kind && !candidates.has(id));
+  for (const [id] of vanished) removeSuiteTarget(id);
+  for (const [id, item] of evalSuite.selected) {
+    const entry = candidates.get(id);
+    if (entry && item.label !== entry.label) {
+      item.label = entry.label;
+      item.name.textContent = suiteTargetLabel(entry.target, entry.label);
+      item.remove.setAttribute('aria-label', `${entry.label} を除去`);
+    }
+  }
+  if (vanished.length) {
+    const labels = vanished.map(([, item]) => item.label).join('、');
+    suiteMessage(kind === 'checkpoint' ? 'checkpoints-removed' : 'ollama-removed',
+      `一覧から消えたモデルを選択から外しました（${labels}）。`);
+  }
+  syncSuiteTargets();
+}
+
+function syncEvalSuiteCheckpoints(load) {
+  if (load.status === 'rejected') {
+    suiteMessage('checkpoints-status', `チェックポイント一覧を取得できませんでした。「一覧を更新」で再試行できます。 ${load.reason?.message ?? load.reason}`);
+    return;
+  }
+  const entries = state.checkpoints.filter((c) => ['latest', 'best'].includes(c.which))
+    .map((c) => ({ target: { kind: 'checkpoint', run_id: c.run_id, which: c.which }, label: checkpointLabel(c) }));
+  updateSuiteCandidates('checkpoint', entries);
+  suiteMessage('checkpoints-status', entries.length ? `チェックポイント ${entries.length} 件` : '評価できるチェックポイントがありません。');
+}
+
+function syncSuiteSource() {
+  const kind = suiteEl('source').value;
+  for (const [source, input] of [['preset', 'preset'], ['jsonl', 'jsonl'], ['cases', 'cases']]) {
+    suiteEl('source-' + source).hidden = source !== kind;
+    suiteEl(input).disabled = source !== kind || (source === 'preset' && !evalSuite.catalog?.presets.length);
+  }
+  const preset = evalSuite.catalog?.presets.find(({ name }) => name === suiteEl('preset').value);
+  suiteMessage('preset-info', preset?.description ?? '');
+}
+
+function setSuiteCatalog(catalog) {
+  const requiredLimits = ['max_targets', 'max_cases', 'max_prompt_chars', 'max_pattern_chars', 'max_tokens', 'max_jsonl_bytes'];
+  if (!Array.isArray(catalog?.presets)
+    || !catalog.presets.every((preset) => typeof preset?.name === 'string' && preset.name)
+    || !requiredLimits.every((key) => Number.isSafeInteger(catalog.limits?.[key]) && catalog.limits[key] > 0)) {
+    throw new Error('カタログの応答形式が不正です。');
+  }
+  const previous = suiteEl('preset').value;
+  const before = evalSuite.catalog?.presets;
+  evalSuite.catalog = catalog;
+  if (JSON.stringify(before) !== JSON.stringify(catalog.presets)) {
+    suiteEl('preset').replaceChildren(...(catalog.presets.length
+      ? catalog.presets.map(({ name, label, case_count }) => h('option', { value: name }, `${label}（${case_count} 件）`))
+      : [h('option', { value: '' }, 'プリセットなし')]));
+    const preferred = previous || 'basic-qa';
+    if (catalog.presets.some(({ name }) => name === preferred)) suiteEl('preset').value = preferred;
+  }
+  const limits = catalog.limits;
+  suiteEl('tokens').max = limits.max_tokens;
+  suiteMessage('token-label', `最大生成トークン数（1〜${limits.max_tokens}）`);
+  suiteMessage('cases-info', `1〜${limits.max_cases} 件。プロンプトは ${fmtInt(limits.max_prompt_chars)} 文字まで、正規表現は ${fmtInt(limits.max_pattern_chars)} 文字まで。`);
+  suiteMessage('jsonl-info', `UTF-8 で1行に1ケース。最大 ${limits.max_cases} 件、${fmtBytes(limits.max_jsonl_bytes)} まで。`);
+  suiteMessage('catalog-status', previous && previous !== suiteEl('preset').value
+    ? '以前のプリセットは一覧にありません。選択を確認してください。' : '');
+  syncSuiteSource();
+  syncSuiteTargets();
+}
+
+function refreshEvalSuiteLists() {
+  const revision = ++evalSuite.revision;
+  suiteMessage('catalog-status', 'ケース集と入力上限を読み込み中…');
+  suiteMessage('ollama-status', 'Ollama の接続を確認中…');
+  async function load(path, status, apply) {
+    try {
+      const data = await api(path);
+      if (revision === evalSuite.revision) apply(data);
+    } catch (error) {
+      if (revision === evalSuite.revision) {
+        suiteMessage(status, `${status === 'catalog-status' ? 'ケース集と入力上限' : 'Ollama のモデル一覧'}を取得できませんでした。「一覧を更新」で再試行できます。 ${error.message}`);
+        if (status === 'catalog-status' && !evalSuite.catalog) {
+          suiteEl('preset').replaceChildren(h('option', { value: '' }, '取得できませんでした'));
+        }
+      }
+    }
+  }
+  return Promise.all([
+    load('/api/eval-suite/presets', 'catalog-status', setSuiteCatalog),
+    load('/api/ollama/status', 'ollama-status', (data) => {
+      if (typeof data?.available !== 'boolean' || !Array.isArray(data.models)
+        || !data.models.every((model) => typeof model?.name === 'string' && model.name.trim())) {
+        throw new Error('モデル一覧の応答形式が不正です。');
+      }
+      if (!data.available) {
+        // 接続障害では選択を保持し、起動後にそのまま再試行できるようにする。
+        suiteMessage('ollama-status', `Ollama に接続できません。未起動の場合は ollama serve で起動し、「一覧を更新」を押してください。${data.error ? ' ' + data.error : ''}`);
+        return;
+      }
+      const entries = data.models.map(({ name }) => {
+        const model = name.trim();
+        return { target: { kind: 'ollama', model }, label: model };
+      });
+      updateSuiteCandidates('ollama', entries);
+      suiteMessage('ollama-status', entries.length ? `Ollama ${evalSuite.candidates.ollama.size} 件` : 'Ollama に登録されたモデルがありません。');
+    }),
+  ]);
+}
+
+function suiteFieldError(field, message = '') {
+  const id = { source: suiteEl('source').value, target: 'target', tokens: 'tokens' }[field];
+  suiteEl(id).setAttribute('aria-invalid', String(Boolean(message)));
+  suiteMessage(field + '-error', message);
+  return null;
+}
+
+function addSuiteTarget() {
+  const id = suiteEl('target').value;
+  const entry = evalSuite.candidates.checkpoint.get(id) ?? evalSuite.candidates.ollama.get(id);
+  if (!entry) return;
+  if (evalSuite.selected.has(id)) return suiteFieldError('target', 'このモデルは追加済みです。');
+  const limit = evalSuite.catalog?.limits.max_targets;
+  if (!limit) return suiteFieldError('target', '入力上限を取得してください。「一覧を更新」で再試行できます。');
+  if (evalSuite.selected.size >= limit) return suiteFieldError('target', `モデルは ${limit} 件まで選べます。`);
+  const name = h('span', null, suiteTargetLabel(entry.target, entry.label));
+  const remove = h('button', { class: 'btn', type: 'button', 'aria-label': `${entry.label} を除去`,
+    onclick: () => { removeSuiteTarget(id); suiteFieldError('target'); } }, '除去');
+  const row = h('li', null, name, remove);
+  evalSuite.selected.set(id, { ...entry, name, remove, row });
+  suiteEl('targets').append(row);
+  suiteFieldError('target');
+  syncSuiteTargets();
+}
+
+function readEvalSuite() {
+  const catalog = evalSuite.catalog;
+  if (!catalog) return null;
+  const { limits } = catalog;
+  const targets = [...evalSuite.selected.values()].map(({ target }) => target);
+  let valid = true;
+  if (!targets.length || targets.length > limits.max_targets) {
+    suiteFieldError('target', `モデルを 1〜${limits.max_targets} 件追加してください。`);
+    valid = false;
+  }
+  const max_tokens = suiteEl('tokens').valueAsNumber;
+  if (!Number.isInteger(max_tokens) || max_tokens < 1 || max_tokens > limits.max_tokens) {
+    suiteFieldError('tokens', `1〜${limits.max_tokens} の整数を入力してください。`);
+    valid = false;
+  }
+  const kind = suiteEl('source').value;
+  const input = suiteEl(kind).value;
+  let source;
+  if (kind === 'preset') {
+    if (!catalog.presets.some(({ name }) => name === input)) return suiteFieldError('source', 'プリセットを選択してください。');
+    source = { kind, name: input };
+  } else if (kind === 'jsonl') {
+    if (!input.trim() || [...input].length > 512) {
+      return suiteFieldError('source', 'data/ からの相対パスを 512 文字以内で入力してください。');
+    }
+    source = { kind, path: input };
+  } else {
+    let cases;
+    try { cases = JSON.parse(input); } catch { /* 入力欄のエラーとして通知 */ }
+    if (!Array.isArray(cases)) return suiteFieldError('source', 'ケースを JSON 配列で入力してください。');
+    if (!cases.length || cases.length > limits.max_cases) {
+      return suiteFieldError('source', `ケースを 1〜${limits.max_cases} 件入力してください。`);
+    }
+    const ids = new Set();
+    for (const [index, item] of cases.entries()) {
+      const prefix = `ケース ${index + 1} 件目`;
+      if (typeof item?.id === 'string') {
+        if (ids.has(item.id)) return suiteFieldError('source', `${prefix}の ID が重複しています。`);
+        ids.add(item.id);
+      }
+      if (typeof item?.prompt === 'string' && (!item.prompt.trim() || [...item.prompt].length > limits.max_prompt_chars)) {
+        return suiteFieldError('source', `${prefix}のプロンプトを 1〜${limits.max_prompt_chars} 文字で入力してください。`);
+      }
+      if (typeof item?.rule?.pattern === 'string' && [...item.rule.pattern].length > limits.max_pattern_chars) {
+        return suiteFieldError('source', `${prefix}の正規表現は ${limits.max_pattern_chars} 文字までです。`);
+      }
+    }
+    source = { kind, cases };
+  }
+  return valid ? { targets, source, max_tokens, chat: suiteEl('chat').checked } : null;
+}
+
+function renderEvalSuite(result) {
+  const targets = result.targets.map((target) => ({ ...target, label: suiteTargetLabel(target) }));
+  const summary = targets.map(({ label, summary }) => h('tr', { role: 'row' },
+    h('th', { scope: 'row', role: 'rowheader' }, label),
+    [
+      ['合格率', fmtPercent(summary.pass_rate)],
+      ['合格 / 全件', `${summary.passed} / ${summary.total}`],
+      ['不合格', summary.failed],
+      ['エラー', summary.errors],
+    ].map(([heading, value]) => h('td', { role: 'cell', 'data-label': heading }, String(value)))));
+  const cases = result.cases.map(({ id, prompt, rule, answers }) => {
+    const byId = new Map(answers.map((answer) => [answer.target_id, answer]));
+    return h('article', { class: 'suite-case stack' },
+      h('h4', null, id),
+      h('dl', { class: 'suite-case-spec' },
+        h('dt', null, 'プロンプト'), h('dd', null, prompt),
+        h('dt', null, '採点ルール'), h('dd', null, h('code', null, JSON.stringify(rule)))),
+      h('ul', { class: 'suite-answers', 'data-count': targets.length, 'aria-label': `${id} のモデル別回答` },
+        targets.map((target) => {
+          const answer = byId.get(target.id);
+          const failed = answer.status === 'fail';
+          const error = answer.status === 'error';
+          return h('li', null, h('h5', null, target.label),
+            h('p', { class: 'suite-verdict', 'data-verdict': answer.status }, error ? 'エラー' : failed ? '不合格' : '合格'),
+            error ? h('p', { class: 'suite-answer' }, `${answer.error.code} · ${answer.error.message}`)
+              : h('pre', { class: 'suite-answer' }, answer.text),
+            !error && !answer.text.trim() ? h('p', { class: 'hint' }, '回答が空欄です。') : null);
+        })));
+  });
+  suiteEl('summary').replaceChildren(...summary);
+  suiteEl('details').replaceChildren(...cases);
+}
+
+function showEvalSuiteReport(report) {
+  evalSuite.report = report;
+  suiteEl('results').hidden = suiteEl('json').disabled = suiteEl('markdown').disabled = !report;
+  if (report) {
+    suiteEl('summary-scroll').scrollLeft = 0;
+  } else {
+    suiteEl('summary').replaceChildren();
+    suiteEl('details').replaceChildren();
+  }
+}
+
+function showEvalSuiteError(error, body) {
+  const box = suiteEl('error');
+  const messages = {
+    409: 'GPU は使用中です。処理の終了を待ってから再試行してください。',
+    422: '入力内容を修正してから再試行してください。',
+    502: 'Ollama の応答に問題がありました。モデルと Ollama の状態を確認してから再試行してください。',
+    503: 'Ollama に接続できないか、応答がタイムアウトしました。起動状態を確認してから再試行してください。',
+  };
+  if (!messages[error.status]) {
+    box.replaceChildren(errorNotice(error));
+    return;
+  }
+  box.replaceChildren(h('strong', null, messages[error.status]), h('p', null, error.message));
+  if (error.status !== 422) return;
+  const groups = { targets: 'target', max_tokens: 'tokens', source: 'source' };
+  for (const [path, message] of Object.entries(error.fields ?? {})) {
+    const field = groups[path.split('.')[0]];
+    if (field && (field !== 'source' || suiteEl('source').value === body.source.kind)) suiteFieldError(field, message);
+  }
+  if (!Object.keys(error.fields ?? {}).length && suiteEl('source').value === body.source.kind
+    && /JSONL|preset|regex/i.test(error.message)) suiteFieldError('source', error.message);
+}
+
+async function submitEvalSuite(event) {
+  event.preventDefault();
+  if (evalSuite.running) return;
+  suiteEl('error').replaceChildren();
+  for (const field of ['target', 'source', 'tokens']) suiteFieldError(field);
+  if (!evalSuite.catalog) {
+    suiteEl('error').textContent = 'ケース集と入力上限を取得してください。「一覧を更新」で再試行できます。';
+    return;
+  }
+  const body = readEvalSuite();
+  if (!body) return;
+  evalSuite.running = true;
+  showEvalSuiteReport(null);
+  suiteEl('form').setAttribute('aria-busy', 'true');
+  suiteEl('submit').setAttribute('aria-disabled', 'true');
+  suiteMessage('status', '比較評価を実行中です…');
+  try {
+    const report = await api('/api/eval-suite', { body });
+    if (!report?.result?.targets?.length || !report.result.cases?.length || typeof report.markdown !== 'string') {
+      throw new Error('比較評価結果の形式が不正です。');
+    }
+    renderEvalSuite(report.result);
+    showEvalSuiteReport(report);
+    suiteMessage('status', `比較評価が完了しました。モデル ${report.result.targets.length} 件、ケース ${report.result.cases.length} 件。`);
+  } catch (error) {
+    suiteMessage('status', '');
+    showEvalSuiteError(error, body);
+  } finally {
+    evalSuite.running = false;
+    suiteEl('form').setAttribute('aria-busy', 'false');
+    suiteEl('submit').setAttribute('aria-disabled', 'false');
+  }
+}
+
+function downloadEvalSuite(format) {
+  if (!evalSuite.report) return;
+  const { result, markdown } = evalSuite.report;
+  if (format === 'json') downloadText(JSON.stringify(result, null, 2), 'application/json;charset=utf-8', 'eval-suite.json');
+  else downloadText(markdown, 'text/markdown;charset=utf-8', 'eval-suite.md');
+}
+
+function bindEvalSuite() {
+  suiteEl('refresh').addEventListener('click', () => { refreshCheckpoints(); refreshEvalSuiteLists(); });
+  suiteEl('target').addEventListener('change', () => { suiteFieldError('target'); syncSuiteTargets(); });
+  suiteEl('add').addEventListener('click', addSuiteTarget);
+  suiteEl('source').addEventListener('change', () => {
+    for (const id of ['preset', 'jsonl', 'cases']) suiteEl(id).setAttribute('aria-invalid', 'false');
+    suiteFieldError('source');
+    syncSuiteSource();
+  });
+  suiteEl('preset').addEventListener('change', () => { suiteFieldError('source'); syncSuiteSource(); });
+  for (const id of ['jsonl', 'cases']) suiteEl(id).addEventListener('input', () => suiteFieldError('source'));
+  suiteEl('tokens').addEventListener('input', () => suiteFieldError('tokens'));
+  suiteEl('form').addEventListener('submit', submitEvalSuite);
+  suiteEl('json').addEventListener('click', () => downloadEvalSuite('json'));
+  suiteEl('markdown').addEventListener('click', () => downloadEvalSuite('markdown'));
+  syncSuiteSource();
+}
+
 function bindExport() {
   bindBenchmark();
   const form = $('#export-form');
@@ -4190,6 +4555,7 @@ function init() {
   bindInspector();
   bindExport();
   bindEvaluation();
+  bindEvalSuite();
   bindVisualizations();
   document.addEventListener('keydown', handleEscape);
 

@@ -1,12 +1,12 @@
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 import uvicorn
 from rich import print_json
 
-from . import kit
+from . import kit, ollama
 from .benchmark import benchmark_export
 from .config import (
     DATA,
@@ -26,7 +26,13 @@ from .config import (
     TrainConfig,
     Which,
 )
-from .data import build_data, prepare
+from .data import build_data, prepare, strict_json
+from .eval_suite import (
+    DEFAULT_PRESET,
+    EvalSuiteInputError,
+    EvalSuiteRequest,
+    run_eval_suite,
+)
 from .evaluation import evaluate_model
 from .export import export_model
 from .generate import generate, prompt_ids
@@ -260,6 +266,79 @@ def evaluate(
     except (ValueError, OSError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
+
+
+def _suite_target(value: str) -> dict:
+    kind, _, name = value.partition(":")
+    if kind == "checkpoint":
+        run_id, slash, which = name.partition("/")
+        return {"kind": kind, "run_id": run_id, "which": which if slash else "latest"}
+    if kind == "ollama":
+        return {"kind": kind, "model": name}
+    raise ValueError("expected checkpoint:RUN_ID[/WHICH] or ollama:MODEL")
+
+
+@app.command("eval-suite")
+def evaluate_suite(
+    target: Annotated[
+        list[str],
+        typer.Option(
+            help="Repeat for checkpoint:RUN_ID, checkpoint:RUN_ID/WHICH, or ollama:MODEL."
+        ),
+    ],
+    preset: str | None = None,
+    jsonl: Annotated[str | None, typer.Option(help="Case file relative to data/.")] = None,
+    cases_json: str | None = None,
+    max_tokens: int = 32,
+    chat: bool = True,
+    format: Literal["json", "markdown"] = "json",
+) -> None:
+    try:
+        if sum(option is not None for option in (preset, jsonl, cases_json)) > 1:
+            raise ValueError("choose at most one of --preset, --jsonl, and --cases-json")
+        if jsonl is not None:
+            source = {"kind": "jsonl", "path": jsonl}
+        elif cases_json is not None:
+            source = {"kind": "cases", "cases": strict_json(cases_json)}
+        else:
+            source = {
+                "kind": "preset",
+                "name": DEFAULT_PRESET if preset is None else preset,
+            }
+        request = EvalSuiteRequest.model_validate(
+            {
+                "targets": [_suite_target(value) for value in target],
+                "source": source,
+                "max_tokens": max_tokens,
+                "chat": chat,
+            }
+        )
+    except (ValueError, RecursionError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+
+    try:
+        response = run_eval_suite(request)
+    except EvalSuiteInputError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    except (
+        FileNotFoundError,
+        ollama.OllamaUnavailableError,
+        ollama.OllamaUpstreamError,
+    ) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    except Exception as exc:
+        typer.echo("Eval suite execution failed.", err=True)
+        raise typer.Exit(1) from exc
+
+    if format == "markdown":
+        typer.echo(response.markdown)
+    else:
+        typer.echo(
+            json.dumps(response.result.model_dump(), ensure_ascii=False, allow_nan=False)
+        )
 
 
 @app.command("generate")

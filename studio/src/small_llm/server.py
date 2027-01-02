@@ -48,6 +48,13 @@ from .config import (
     Which,
 )
 from .data import build_data, json_lines, prepare, read_split
+from .eval_suite import (
+    EvalSuiteInputError,
+    EvalSuiteRequest,
+    EvalSuiteResponse,
+    preset_catalog,
+    run_eval_suite,
+)
 from .evaluation import evaluate_model
 from .export import (
     Manifest,
@@ -262,6 +269,34 @@ def evaluate(body: EvalConfig) -> dict:
             raise HTTPException(
                 500, "評価に失敗しました。サーバーログを確認してください。"
             ) from exc
+
+
+@app.get("/api/eval-suite/presets")
+def eval_suite_presets() -> dict:
+    return preset_catalog()
+
+
+@app.post("/api/eval-suite")
+def evaluate_suite(body: EvalSuiteRequest) -> EvalSuiteResponse:
+    try:
+        return run_eval_suite(body, gpu_slot=gpu_slot)
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            raise HTTPException(409, "GPU busy. Retry the evaluation later.") from exc
+        raise
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except EvalSuiteInputError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ollama.OllamaUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ollama.OllamaUpstreamError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Eval suite failed")
+        raise HTTPException(
+            500, "評価に失敗しました。サーバーログを確認してください。"
+        ) from exc
 
 
 @app.post("/api/export/benchmark")

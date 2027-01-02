@@ -66,3 +66,82 @@ jobs:
           path: |
             playwright-report
             test-results
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: studio
+    env:
+      PIP_CONFIG_FILE: /dev/null
+      PIP_NO_CACHE_DIR: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install Studio CPU dependencies
+        run: |
+          venv="$RUNNER_TEMP/studio-venv"
+          constraints="$RUNNER_TEMP/studio-constraints.txt"
+          torch_requirement='torch==2.11.0+cpu'
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --only-binary=:all: --no-deps "$torch_requirement"
+          "$venv/bin/python" - "$constraints" "$torch_requirement" <<'PY'
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          pins = {}
+          packages = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))["package"]
+          for package in packages:
+              if package.get("source", {}).get("registry") != "https://pypi.org/simple":
+                  continue
+              name, version = package["name"], package["version"]
+              if pins.setdefault(name, version) != version:
+                  raise SystemExit(f"forked lock entry: {name}")
+
+          lines = [f"{name}=={version}" for name, version in sorted(pins.items())]
+          lines.append(sys.argv[2])
+          Path(sys.argv[1]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          "$venv/bin/python" -m pip install \
+            --index-url https://pypi.org/simple \
+            --constraint "$constraints" --editable '.[dev,hf]'
+          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+      - name: Verify Studio CPU dependencies
+        run: |
+          python -m pip check
+          python - <<'PY'
+          import sys
+
+          if sys.prefix == sys.base_prefix:
+              raise SystemExit("Studio CI requires the virtual environment")
+
+          import peft
+          import safetensors
+          import torch
+          import transformers
+
+          if (
+              not torch.__version__.endswith("+cpu")
+              or torch.version.cuda is not None
+              or torch.cuda.is_available() is not False
+          ):
+              raise SystemExit("Studio CI requires a CPU-only PyTorch wheel")
+          PY
+      - run: ruff check src tests
+      - run: node --check src/small_llm/web/app.js
+      - run: node tests/posttrain_logic.cjs
+      - run: HF_HUB_OFFLINE=1 pytest -q

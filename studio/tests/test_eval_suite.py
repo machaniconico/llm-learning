@@ -44,7 +44,9 @@ def post(request, status=200):
 
 
 def cli(*args):
-    return CliRunner().invoke(app, ["eval-suite", *args])
+    return CliRunner().invoke(
+        app, ["eval-suite", *args], env={"NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": ""}
+    )
 
 
 @pytest.fixture

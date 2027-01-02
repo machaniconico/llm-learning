@@ -1,16 +1,18 @@
 import asyncio
 import json
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 from tokenizers import Tokenizer
 
-from small_llm import server
+from small_llm import export, ollama, server
 from small_llm.config import TrainConfig
 from small_llm.train_pretrain import checkpoint, pretrain
 
@@ -145,7 +147,9 @@ def test_stream_success(corpus: Tokenizer, monkeypatch: pytest.MonkeyPatch) -> N
     pretrain(TrainConfig(max_steps=1), device="cpu")
     monkeypatch.setattr(server, "device_name", lambda: "cpu")
     assert client.get("/api/runs").json() == ["pretrain"]
-    assert client.get("/api/runs/pretrain/metrics").json()[0]["step"] == 1
+    row = client.get("/api/runs/pretrain/metrics").json()[0]
+    assert row["step"] == 1 and row["lr"] >= 0 and row["tokens_per_second"] >= 0
+    assert row["vram"] == 0
     assert client.post("/api/tokenizer/inspect", json={"text": "日本"}).json()["ids"]
     response = client.post(
         "/api/generate/stream", json={"prompt": "a", "max_tokens": 2}
@@ -219,7 +223,9 @@ def test_summary_metrics_and_legacy(corpus):
     assert old["step"] == old["val_reward"] == 2
     assert old["loss"] == old["val_loss"] == old["tokens_per_second"] == 0
     assert client.get("/api/runs").json() == ["pretrain"]
-    assert len(client.get("/api/runs/pretrain/metrics").json()) == 2
+    rows = client.get("/api/runs/pretrain/metrics").json()
+    assert [r["step"] for r in rows] == [1, 2]
+    assert not {"lr", "tokens_per_second", "vram"}.intersection(rows[0])
 
 
 def test_fresh_config_and_resume(tmp_path, monkeypatch):
@@ -386,3 +392,241 @@ def test_metrics_disappear(tmp_path):
         assert await asyncio.wait_for(anext(stream, None), 1) is None
 
     asyncio.run(check())
+
+
+ORIGIN = "http://127.0.0.1:8765"
+CREATE = "/api/exports/story/ollama/create"
+LOCAL = TestClient(
+    server.app, base_url=ORIGIN, client=("127.0.0.1", 1234), headers={"origin": ORIGIN}
+)
+REGISTER = {"model_tag": "story", "confirmed": True, "export_created_at": 123.5}
+STORY = Path("exports/story")
+
+
+@pytest.fixture
+def registration(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    STORY.mkdir(parents=True)
+    (STORY / "model.gguf").write_bytes(b"GGUF")
+    manifest = export.Manifest(
+        export_name="story",
+        run_id="test",
+        format="gguf",
+        precision="f16",
+        created_at=123.5,
+        step=1,
+        path=str(STORY),
+        files=["model.gguf"],
+        tokenizer="0" * 64,
+        model={"context_len": 256},
+        source_weight_bytes=4,
+        export_weight_bytes=4,
+        artifact_bytes=4,
+        cosine_similarity=1,
+        max_abs_diff=0,
+    )
+    (STORY / "manifest.json").write_text(manifest.model_dump_json())
+    monkeypatch.setattr(ollama.shutil, "which", Mock(return_value="/usr/bin/ollama"))
+    monkeypatch.setattr(ollama, "get_status", Mock(return_value={"available": True}))
+    launch = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(subprocess, "run", launch)
+    return launch
+
+
+def test_register_local_only(registration):
+    for headers in [
+        {"origin": "https://127.0.0.1:8765"},
+        {"origin": "http://127.0.0.1"},
+        {"origin": "null"},
+        {"host": "remote", "origin": "http://remote"},
+        {"x-forwarded-for": "127.0.0.1"},
+        {"x-forwarded-proto": "http"},
+    ]:
+        assert LOCAL.post(CREATE, json=REGISTER, headers=headers).status_code == 403
+    remote = TestClient(server.app, base_url=ORIGIN, client=("192.0.2.1", 1234))
+    assert (
+        remote.post(CREATE, json=REGISTER, headers={"origin": ORIGIN}).status_code
+        == 403
+    )
+    assert (
+        LOCAL.post(
+            CREATE, content="bad", headers={"content-type": "text/plain"}
+        ).status_code
+        == 415
+    )
+    for change in [
+        {"confirmed": False},
+        {"confirmed": 1},
+        {"confirmed": "true"},
+        {"extra": 1},
+        {"export_created_at": 0},
+        {"export_created_at": True},
+        {"export_created_at": "123.5"},
+        {"model_tag": "--bad"},
+    ]:
+        assert LOCAL.post(CREATE, json=REGISTER | change).status_code == 422
+    assert (
+        LOCAL.post(CREATE, json=REGISTER | {"export_created_at": 100}).status_code
+        == 409
+    )
+    assert (
+        LOCAL.post(CREATE.replace("story", "missing"), json=REGISTER).status_code == 404
+    )
+    assert (
+        LOCAL.post(CREATE.replace("story", "bad.name"), json=REGISTER).status_code
+        == 422
+    )
+    registration.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "exports",
+        "exports/story",
+        "exports/story/manifest.json",
+        "exports/story/model.gguf",
+    ],
+)
+def test_registration_symlinks(registration, item):
+    path = Path(item)
+    target = path.rename(path.with_name("other"))
+    path.symlink_to(target.absolute())
+    assert LOCAL.post(CREATE, json=REGISTER).status_code == 422
+    registration.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "issue",
+    ["size", "extra", "extra-after-copy", "hf", "replace", "grow", "io", "name", "path"],
+)
+def test_registration_files(registration, monkeypatch, issue):
+    model = STORY / "model.gguf"
+    metadata = STORY / "manifest.json"
+    if issue == "size":
+        model.write_bytes(b"bad")
+    elif issue == "extra":
+        (STORY / "extra.txt").touch()
+    elif issue in ("hf", "name", "path"):
+        data = json.loads(metadata.read_bytes())
+        if issue == "hf":
+            model.unlink()
+            files = export.FILES["hf"]
+            for filename in files:
+                (STORY / filename).write_bytes(b"x")
+            data.update(format="hf", files=files, artifact_bytes=len(files))
+        else:
+            data["export_name" if issue == "name" else "path"] = "other"
+        metadata.write_text(json.dumps(data))
+    else:
+        copy = export._copy_gguf
+
+        def changed(source, dest, size):
+            if issue == "io":
+                raise OSError("private")
+            if issue == "extra-after-copy":
+                copy(source, dest, size)
+                (STORY / "extra.txt").touch()
+                return
+            if issue == "replace":
+                model.unlink()
+                model.write_bytes(b"same")
+            else:
+                model.write_bytes(b"longer")
+            copy(source, dest, size)
+            assert dest.read_bytes() == (b"GGUF" if issue == "replace" else b"long")
+
+        monkeypatch.setattr(export, "_copy_gguf", changed)
+    result = LOCAL.post(CREATE, json=REGISTER)
+    assert result.status_code == (500 if issue == "io" else 422)
+    assert "private" not in result.text
+    registration.assert_not_called()
+
+
+def test_registration_ignores_manual_modelfile(registration, monkeypatch):
+    manual = STORY / "Modelfile"
+    guide = LOCAL.get(CREATE.removesuffix("/create")).json()
+    contents = guide["modelfile"] + "PARAMETER temperature 1.5\n"
+    manual.write_text(contents, encoding="utf-8")
+    open_fd = export.os.open
+    open_path = Path.open
+
+    def guarded_fd(path, *args, dir_fd=None, **kwargs):
+        assert Path(path).name != "Modelfile"
+        return open_fd(path, *args, dir_fd=dir_fd, **kwargs)
+
+    def guarded_path(path, *args, **kwargs):
+        assert path.absolute() != manual.absolute()
+        return open_path(path, *args, **kwargs)
+
+    def launch(argv, **kwargs):
+        assert Path(argv[-1]).read_text(encoding="utf-8") == guide["modelfile"]
+        return Mock(returncode=0)
+
+    registration.side_effect = launch
+    with monkeypatch.context() as guard:
+        guard.setattr(export.os, "open", guarded_fd)
+        guard.setattr(Path, "open", guarded_path)
+        response = LOCAL.post(CREATE, json=REGISTER)
+    assert response.status_code == 201
+    registration.assert_called_once()
+    assert manual.read_text(encoding="utf-8") == contents
+
+
+@pytest.mark.parametrize(
+    "outcome,status",
+    [
+        ("ok", 201),
+        ("missing", 503),
+        ("offline", 503),
+        ("failed", 502),
+        ("timeout", 504),
+    ],
+)
+def test_registration_result(registration, outcome, status, monkeypatch):
+    guide = LOCAL.get(CREATE.removesuffix("/create")).json()
+    assert guide["export_created_at"] == REGISTER["export_created_at"]
+
+    def contents():
+        return {p.name: p.read_bytes() for p in STORY.iterdir()}
+
+    original = contents()
+    if outcome == "missing":
+        ollama.shutil.which.return_value = None
+    if outcome == "offline":
+        ollama.get_status.return_value = {"available": False}
+    locations = []
+    temp = server.tempfile.TemporaryDirectory
+
+    def track(**kwargs):
+        directory = temp(**kwargs)
+        locations.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(server.tempfile, "TemporaryDirectory", track)
+
+    def launch(argv, **kwargs):
+        directory = kwargs["cwd"]
+        assert directory == locations[0] and not directory.is_relative_to(
+            STORY.absolute()
+        )
+        assert (directory / "model.gguf").read_bytes() == b"GGUF"
+        text = Path(argv[-1]).read_text()
+        assert "FROM ./model.gguf\nPARAMETER num_ctx 256" in text
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, 120, output=b"private")
+        return Mock(returncode=int(outcome == "failed"), stderr=b"private")
+
+    registration.side_effect = launch
+    response = LOCAL.post(CREATE, json=REGISTER)
+    assert response.status_code == status and "private" not in response.text
+    assert locations and not any(path.exists() for path in locations)
+    assert contents() == original
+    assert export.read_export("story", strict_files=True)
+    if status == 201:
+        assert response.json() == {
+            "export_name": "story",
+            "model_tag": "story:latest",
+            "registered": True,
+        }
+    assert registration.call_count == int(status != 503)

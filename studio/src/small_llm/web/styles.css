@@ -1917,3 +1917,33 @@ th:first-child, td:first-child { text-align: left; }
   background: var(--sunken);
   color: var(--muted);
 }
+
+#config-comparison, #config-table, #ollama-guide { min-width: 0; max-width: 100%; }
+#config-table { overflow-x: auto; }
+#config-table :is(th, td) { min-width: 9rem; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+#config-table th { position: static; color: var(--fg); }
+#config-table th:first-child { position: sticky; left: 0; z-index: 1; min-width: 7rem; white-space: nowrap; box-shadow: 1px 0 var(--line); }
+#config-table .different th { background: var(--sunken); }
+#config-table tr > :nth-child(2) { min-width: 7rem; color: var(--muted); }
+#config-table .different > td { background: var(--accent-soft); }
+.config-diff-badge {
+  display: inline-block;
+  padding-inline: 0.45em;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.config-scroll-hint { display: none; }
+@media (max-width: 600px) {
+  .config-scroll-hint { display: block; position: sticky; left: 0; margin-bottom: 6px; }
+  #config-table :is(th, td) { padding-inline: 8px; }
+}
+#ollama-guide { overflow-wrap: anywhere; }
+#ollama-guide :is(button, input, select, summary) { min-height: 44px; min-width: 44px; max-width: 100%; }
+#ollama-guide summary { padding-block: 10px; cursor: pointer; font-weight: 600; }
+#ollama-guide details > * + * { margin-top: 10px; }
+.ollama-confirm { padding: 12px; background: var(--caution-soft); color: var(--caution); border-left: 3px solid var(--caution-border); }
+.ollama-test [role="status"]:empty { display: none; }

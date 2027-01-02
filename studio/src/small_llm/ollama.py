@@ -1,8 +1,13 @@
 """Bounded requests to the local Ollama daemon."""
 
 import json
+import logging
+import re
+import shutil
+import subprocess
 import urllib.request
 from http.client import HTTPException
+from pathlib import Path
 from urllib.error import HTTPError
 
 BASE_URL = "http://127.0.0.1:11434"
@@ -88,9 +93,7 @@ def get_status(opener=None) -> dict:
                 {
                     "name": entry["name"].strip(),
                     "size": _count(entry.get("size")),
-                    "modified_at": modified
-                    if _valid_utf8_str(modified)
-                    else None,
+                    "modified_at": modified if _valid_utf8_str(modified) else None,
                 }
             )
         return {
@@ -135,9 +138,58 @@ def generate(
     if not _valid_utf8_str(result.get("response")):
         raise OllamaUpstreamError("Missing Ollama response")
     duration = _count(result.get("total_duration"))
+    count = _count(result.get("eval_count"))
+    elapsed = _count(result.get("eval_duration"))
     return {
         "model": result["model"] if _valid_model(result.get("model")) else model,
         "response": result["response"],
-        "eval_count": _count(result.get("eval_count")),
+        "eval_count": count,
+        "eval_duration_ms": elapsed / 1_000_000 if elapsed is not None else None,
+        "tok_per_s": count * 1_000_000_000 / elapsed
+        if count is not None and elapsed
+        else None,
         "total_duration_ms": duration / 1_000_000 if duration is not None else None,
     }
+
+
+def canonical_tag(tag: str) -> str:
+    if (
+        not isinstance(tag, str)
+        or ".." in tag
+        or not re.fullmatch(
+            r"[a-z0-9][a-z0-9._-]{0,95}(?::[a-z0-9][a-z0-9._-]{0,30})?", tag
+        )
+    ):
+        raise ValueError("Invalid Ollama tag")
+    return tag if ":" in tag else tag + ":latest"
+
+
+def create(tag: str, directory: Path) -> str:
+    tag = canonical_tag(tag)
+    exe = shutil.which("ollama", path="/usr/local/bin:/usr/bin:/bin")
+    if not exe or not get_status()["available"]:
+        raise OllamaUnavailableError("Ollama unavailable")
+    try:
+        result = subprocess.run(
+            [exe, "create", tag, "-f", str(directory / "Modelfile")],
+            shell=False,
+            check=False,
+            cwd=directory,
+            timeout=120,
+            env={"OLLAMA_HOST": BASE_URL, "HOME": str(directory)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Ollama timeout") from exc
+    except OSError as exc:
+        raise OllamaUnavailableError("Ollama unavailable") from exc
+    logging.getLogger(__name__).log(
+        logging.ERROR if result.returncode else logging.INFO,
+        "Ollama create exit code %d",
+        result.returncode,
+    )
+    if result.returncode:
+        raise OllamaUpstreamError("Ollama create failed")
+    return tag

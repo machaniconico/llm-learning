@@ -12,7 +12,12 @@ function node(tag) {
   const events = new Map();
   return {
     tag, dataset: {}, children: [],
+    focus() {},
+    before(item) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 0, item); },
+    get firstChild() { return this.children[0]; },
+    get lastChild() { return this.children.at(-1); },
     append(...items) {
+      if (tag === 'textarea' && !this.children.length) this.value = items[0];
       this.children.push(...items);
       for (const item of items) if (item && typeof item === 'object') item.parentNode = this;
     },
@@ -410,6 +415,175 @@ async function checkRunComparisonRefresh() {
   assert.equal(bRequests[0].signal.aborted, false);
 }
 
+async function checkReport() {
+  const config = { lr: 0.001, seed: 0, compile: false, preset: null, dataset: '<img>|&', lora: { targets: ['a', 'b'] } };
+  let rows = [
+    { run_id: 'cpu', kind: 'sft', config, has_metrics: true, step: 4 },
+    { run_id: 'gpu', kind: 'sft', config: { ...config, lr: 0.002, lora: { targets: ['b', 'a'] } }, has_metrics: true, step: 2 },
+    { run_id: 'legacy', has_metrics: true, step: 1 },
+    { run_id: 'settings', kind: 'hf-sft', config_source: 'adapter/studio.json', config: { model: 'local' } },
+  ];
+  const calls = [];
+  context.fetch = async (url) => {
+    if (url.endsWith('/summary')) return Response.json(rows);
+    const id = url.split('/')[3];
+    calls.push(id);
+    return Response.json({
+      cpu: [{ step: 4, lr: 0.4 }, { step: 4, loss: 1, lr: 0, vram: 0, tokens_per_second: 24 },
+        { step: 2, lr: 0.02, val_loss: 2 }, { step: 4, lr: -1, vram: false, tokens_per_second: '5' },
+        { step: 5, lr: null, vram: -1 }, { step: 2.5, lr: 1 }],
+      gpu: [{ step: 2, vram: 2 ** 30, lr: 0.001 }], legacy: [{ step: 1, loss: 0 }],
+    }[id]);
+  };
+  run('compareIds.clear(); refreshRunComparison()');
+  await run('refreshSummary()');
+  run('summaries.forEach(row => compareIds.add(row.run_id)); refreshRunComparison()');
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const [metric, text] of Object.entries({ loss: '1.000', val_loss: '2.000', lr: '1.0e-3', tokens_per_second: '24.0 tok/s', vram: '1.00 GiB' })) {
+    run(`compareMetric = "${metric}"; renderRunComparison()`);
+    assert(select('#run-compare-legend').textContent.includes(text));
+    assert(context.plot.children[0]['aria-label'].includes(text));
+    assert(select('#run-compare-legend').textContent.includes('未計測'));
+  }
+  assert.deepEqual(calls, ['cpu', 'gpu', 'legacy']);
+  assert.match(select('#run-compare-legend').textContent, /0 B/);
+  const table = select('#config-table');
+  assert.match(table.textContent, /モデル以外は既定値/);
+  assert.match(table.textContent, /<img>\|&/);
+  const report = plain(run('runReport()'));
+  assert.equal(report.selected_metric, 'vram');
+  assert.deepEqual(report.runs[0].latest_metrics, { lr: 0, tokens_per_second: 24, vram: 0 });
+  assert.equal(report.runs[2].latest_metrics.vram, null);
+  const row = (key) => report.config_comparison.rows.find((item) => item.key === key);
+  assert(row('lr').different && row('compile').insufficient);
+  assert.equal(row('compile').cells[0].value, false);
+  assert.equal(row('seed').cells[0].value, 0);
+  assert.deepEqual(row('preset').cells.map((cell) => cell.state), ['unset', 'unset', 'unknown', 'na']);
+  assert(run('runMarkdown(runReport())').includes('&lt;img&gt;\\|&amp;'));
+  run('diffOnly = true; renderConfigComparison()');
+  const keys = plain(run('runReport().config_comparison.rows.map(r => r.key)'));
+  assert.deepEqual(keys, ['kind', 'lr', 'lora.targets']);
+  const md = run('runMarkdown(runReport())').split('### 学習設定')[1];
+  assert.deepEqual(md.trim().split('\n').slice(4).map((line) => line.split(' | ')[0].slice(2)), ['方式', 'lr', 'lora.targets']);
+  assert.deepEqual(table.children.find((child) => child.tag === 'table').children[1].children.map((tr) => tr.children[0].textContent), ['方式', 'lr', 'lora.targets']);
+  rows[0].config.lr = 0.002;
+  await run('refreshSummary()');
+  assert(!table.textContent.includes('lr'));
+  rows = rows.slice(-1);
+  await run('refreshSummary()');
+  assert.deepEqual(plain(run('[...compareIds]')), ['settings']);
+  assert(select('#config-diff').disabled && table.textContent.includes('local'));
+  assert.equal(calls.length, 3);
+
+  rows = [
+    { run_id: 'no-lora', kind: 'sft', config: { lora: null }, step: null },
+    { run_id: 'with-lora', kind: 'sft', config: { lora: { rank: 8 } }, step: null },
+  ];
+  await run('refreshSummary()');
+  run('summaries.forEach(row => compareIds.add(row.run_id)); diffOnly = true; renderConfigComparison()');
+  const rendered = table.children.find((child) => child.tag === 'table');
+  assert(rendered);
+  assert.deepEqual(rendered.children[1].children.map((tr) => tr.textContent), ['lora.rank|差分|未設定|8']);
+  const markdown = run('runMarkdown(runReport())');
+  assert.match(markdown, /\| no-lora \| sft \| - \|/);
+  assert.match(markdown, /\| lora\.rank \| 差分 \| 未設定 \| 8 \|/);
+  const json = JSON.parse(run('JSON.stringify(runReport())'));
+  assert.equal(json.config_comparison.diff_only, true);
+  assert.deepEqual(json.config_comparison.rows, [{
+    key: 'lora.rank',
+    cells: [
+      { state: 'unset', value: null, text: '未設定' },
+      { state: 'known', value: 8, text: '8' },
+    ],
+    different: true,
+    insufficient: false,
+  }]);
+  assert.equal(calls.length, 3);
+}
+
+async function checkOllamaGuide() {
+  const panel = select('#ollama-guide');
+  panel.contains = (item) => panel.children.includes(item);
+  panel.scrollIntoView = () => {};
+  const posts = [];
+  let finish;
+  let timeout = false;
+  let statusCalls = 0;
+  context.fetch = async (url, options) => {
+    if (url.endsWith('/ollama')) return Response.json({
+      export_name: 'story', model_tag: 'story', precision: 'q4_0', export_created_at: 123, notes: [],
+      commands: { cd: 'cd', create: 'create', run: 'run', show: 'show' }, modelfile: 'FROM ./model.gguf',
+    });
+    if (url.endsWith('/status')) {
+      statusCalls++;
+      if (statusCalls > 1) return Response.json({ detail: 'offline' }, { status: 503 });
+      return Response.json({ available: true, models: [{ name: 'demo:latest' }, { name: 'other' }] });
+    }
+    const body = JSON.parse(options.body);
+    posts.push(body);
+    if (url.endsWith('/create')) return timeout ? Response.json({}, { status: 504 })
+      : Response.json({ ...body, registered: true });
+    if (body.model === 'other') return Response.json({ response: '<img src=x>', tok_per_s: 40, total_duration_ms: 1500, eval_count: 24 });
+    return new Promise((resolve) => { finish = () => resolve(Response.json({ detail: 'failed' }, { status: 502 })); });
+  };
+  await run('openOllamaGuide("story", document.createElement("button"))');
+  const all = (item) => [item, ...(item.children ?? []).flatMap(all)];
+  const button = (label) => all(panel).find((item) => item.tag === 'button' && item.textContent === label);
+  const click = (label) => button(label).fire('click');
+  const review = () => click('登録内容を確認');
+  const confirm = () => click('このタグで登録する');
+  review();
+  click('キャンセル');
+  review();
+  panel.onkeydown({ key: 'Escape', preventDefault() {} });
+  assert(!panel.hidden);
+  review();
+  const tag = all(panel).find((item) => item.tag === 'input');
+  tag.value = 'demo';
+  tag.fire('input');
+  await confirm();
+  assert.equal(posts.length, 0);
+  review();
+  assert.match(panel.textContent, /demo:latest.*置き換/);
+  await Promise.all([confirm(), confirm()]);
+  assert.deepEqual(posts, [{ model_tag: 'demo:latest', export_created_at: 123, confirmed: true }]);
+  assert.match(panel.textContent, /登録しました/);
+  const [model, other] = all(panel).filter((item) => item.tag === 'select');
+  assert.equal(model.value, 'demo:latest');
+  assert(!other.textContent.includes('demo:latest'));
+  other.value = 'other';
+  other.fire('change');
+  const generate = () => click('テスト推論を実行');
+  const result = generate();
+  assert.equal(posts.length, 2);
+  finish();
+  await result;
+  assert.deepEqual(posts.slice(1), ['demo:latest', 'other'].map((model) =>
+    ({ model, prompt: 'こんにちは', temperature: 0, num_predict: 128 })));
+  assert.match(panel.textContent, /40.0 tok\/s.*1,500 ms.*24 トークン.*<img src=x>/);
+  assert(all(panel).some((item) => item.className === 'notice notice-error'));
+  const stale = generate();
+  const old = panel.children[2];
+  const prior = old.textContent;
+  click('閉じる');
+  finish();
+  await stale;
+  assert.equal(posts.length, 4);
+  assert.equal(old.textContent, prior);
+
+  await run('openOllamaGuide("story", document.createElement("button"))');
+  review();
+  await confirm();
+  assert.match(panel.textContent, /登録しました.*一覧を取得できません/);
+  timeout = true;
+  review();
+  await confirm();
+  assert.match(panel.textContent, /登録結果を確認できません/);
+  assert.equal(statusCalls, 3);
+  assert.equal(posts.length, 6);
+
+}
+
 async function checkEvalSuite() {
   const field = (name) => select('#eval-suite-' + name);
   const catalog = {
@@ -776,5 +950,5 @@ async function checkDatasetInspector() {
   assert.equal(field('inspection').textContent, '');
 }
 
-checkPlayground().then(checkRunComparisonRefresh).then(checkEvalSuite).then(checkDatasetInspector)
+checkPlayground().then(checkRunComparisonRefresh).then(checkReport).then(checkOllamaGuide).then(checkEvalSuite).then(checkDatasetInspector)
   .catch((err) => { console.error(err); process.exitCode = 1; });

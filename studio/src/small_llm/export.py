@@ -3,13 +3,16 @@
 import errno
 import json
 import math
+import os
 import re
 import shlex
 import shutil
+import stat
 import struct
 import tempfile
 import time
 from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +24,7 @@ from torch import Tensor
 
 from .config import EXPORTS, ExportConfig, GenerateConfig, ModelConfig
 from .model import Transformer
-from .paths import confined, delete_tree
+from .paths import confined, delete_tree, open_directory
 from .tokenizer import BOS, EOS, PAD, SPECIAL, TOKENIZER, fingerprint, load_tokenizer
 from .train_pretrain import checkpoint, file_id, read_state
 
@@ -586,6 +589,18 @@ def export_model(cfg: ExportConfig) -> dict:
             shutil.rmtree(tmp)
 
 
+def _validated_manifest(name: str, data: bytes, entries: set[str] | None) -> Manifest:
+    m = Manifest.model_validate_json(data, strict=True)
+    if (
+        name != m.export_name
+        or m.path != str(EXPORTS / name)
+        or m.files != FILES[m.format]
+        or (entries is not None and entries != {"manifest.json", *m.files})
+    ):
+        raise ValueError("invalid export files or manifest")
+    return m
+
+
 def read_export(name: str, *, strict_files: bool = False) -> Manifest:
     path = _safe(EXPORTS / name)
     confined(path, EXPORTS)
@@ -594,20 +609,108 @@ def read_export(name: str, *, strict_files: bool = False) -> Manifest:
     file = _safe(path / "manifest.json")
     if not file.is_file():
         raise ValueError("missing export manifest")
-    m = Manifest.model_validate_json(file.read_bytes(), strict=True)
+    entries = {p.name for p in path.iterdir()} if strict_files else None
+    m = _validated_manifest(name, file.read_bytes(), entries)
     if (
-        name != m.export_name
-        or m.path != str(path)
-        or m.files != FILES[m.format]
-        or (
-            strict_files
-            and {p.name for p in path.iterdir()} != {"manifest.json", *m.files}
-        )
-        or not all(_safe(path / n).is_file() for n in m.files)
+        not all(_safe(path / n).is_file() for n in m.files)
         or sum((path / n).stat().st_size for n in m.files) != m.artifact_bytes
     ):
         raise ValueError("invalid export files or manifest")
     return m
+
+
+def _modelfile(manifest: Manifest) -> str:
+    return (
+        "# 書き出し先で model.gguf と同じディレクトリに置く場合の相対パスです。\n"
+        "FROM ./model.gguf\n"
+        f"PARAMETER num_ctx {manifest.model.context_len}\n"
+        "PARAMETER temperature 0.7\n"
+        "PARAMETER top_p 0.9\n"
+        'PARAMETER stop "<|end|>"\n'
+        "SYSTEM あなたは Small LLM Studio で学習した言語モデルです。日本語で簡潔に答えてください。\n"
+    )
+
+
+class ExportChanged(ValueError):
+    pass
+
+
+def _copy_gguf(source, destination: Path, size: int) -> None:
+    with destination.open("xb") as output:
+        while size:
+            chunk = source.read(min(size, 1024 * 1024))
+            if not chunk:
+                raise ValueError("truncated GGUF")
+            output.write(chunk)
+            size -= len(chunk)
+
+
+def stage_gguf(name: str, created_at: float, destination: Path) -> None:
+    """Pin both files and verify their identities again after the bounded copy."""
+    if not name or Path(name).name != name or name == "..":
+        raise ValueError("invalid export name")
+    confined(EXPORTS / name, EXPORTS)
+    with ExitStack() as stack:
+        try:
+            root = open_directory(EXPORTS)
+            stack.callback(os.close, root)
+            folder = os.open(
+                name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=root
+            )
+            stack.callback(os.close, folder)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ValueError("invalid export directory") from exc
+
+        def artifact_entries():
+            return set(os.listdir(folder)) - {"Modelfile"}
+
+        def regular(filename):
+            original = os.stat(filename, dir_fd=folder, follow_symlinks=False)
+            if not stat.S_ISREG(original.st_mode):
+                raise ValueError("expected regular file")
+            fd = os.open(
+                filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder
+            )
+            stream = stack.enter_context(os.fdopen(fd, "rb", buffering=0))
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not os.path.samestat(original, info):
+                raise ValueError("expected regular file")
+            return stream, info
+
+        try:
+            metadata, before = regular("manifest.json")
+            model, info = regular("model.gguf")
+            m = _validated_manifest(name, metadata.read(), artifact_entries())
+            if m.format != "gguf" or info.st_size != m.artifact_bytes:
+                raise ValueError("invalid GGUF")
+            if m.created_at != created_at:
+                raise ExportChanged
+        except OSError as exc:
+            raise ValueError("invalid export files") from exc
+
+        _copy_gguf(model, destination / "model.gguf", m.artifact_bytes)
+        (destination / "Modelfile").write_text(_modelfile(m), encoding="utf-8")
+        try:
+            for filename, original in (("manifest.json", before), ("model.gguf", info)):
+                current = os.stat(filename, dir_fd=folder, follow_symlinks=False)
+                if (
+                    not os.path.samestat(original, current)
+                    or original.st_ctime_ns != current.st_ctime_ns
+                    or original.st_size != current.st_size
+                ):
+                    raise ValueError("export file changed")
+            if (
+                artifact_entries() != {"manifest.json", *m.files}
+                or not os.path.samestat(
+                    os.fstat(folder), os.stat(name, dir_fd=root, follow_symlinks=False)
+                )
+                or not os.path.samestat(os.fstat(root), EXPORTS.lstat())
+            ):
+                raise ValueError("export directory changed")
+        except OSError as exc:
+            raise ValueError("export changed") from exc
 
 
 def build_ollama_guide(manifest: Manifest) -> dict:
@@ -626,15 +729,8 @@ def build_ollama_guide(manifest: Manifest) -> dict:
         "model_tag": tag,
         "gguf_path": str(directory / "model.gguf"),
         "export_dir": str(directory),
-        "modelfile": (
-            "# 書き出し先で model.gguf と同じディレクトリに置く場合の相対パスです。\n"
-            "FROM ./model.gguf\n"
-            f"PARAMETER num_ctx {manifest.model.context_len}\n"
-            "PARAMETER temperature 0.7\n"
-            "PARAMETER top_p 0.9\n"
-            'PARAMETER stop "<|end|>"\n'
-            "SYSTEM あなたは Small LLM Studio で学習した言語モデルです。日本語で簡潔に答えてください。\n"
-        ),
+        "export_created_at": manifest.created_at,
+        "modelfile": _modelfile(manifest),
         "commands": {
             "cd": f"cd {shlex.quote(str(directory))}",
             "create": f"ollama create {quoted} -f Modelfile",
@@ -644,7 +740,7 @@ def build_ollama_guide(manifest: Manifest) -> dict:
         "notes": [
             "Q4_0 は容量重視の 4 ビット、Q8_0 は精度を保ちやすい 8 ビット、F16 は 16 ビット浮動小数点形式です。",
             "独自アーキテクチャやトークナイザーは Ollama のバージョンによって読み込めない場合があります。",
-            "試した後は Modelfile を書き出し先から移動してください。追加ファイルがあると厳密な検証に失敗します。",
+            "Studio から登録する場合、ここで保存した Modelfile は無視され、登録用の Modelfile が別途生成されます。",
         ],
     }
 

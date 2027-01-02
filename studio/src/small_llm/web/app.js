@@ -792,7 +792,7 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
     max = ticks.at(-1);
     const runComparison = series[0]?.tone.startsWith('run-');
     const box = runComparison
-      ? { left: 62, right: width - 12, top: 12, bottom: height - 26 }
+      ? { left: Math.max(62, ...ticks.map((tick) => format(tick).length * 7 + 12)), right: width - 12, top: 12, bottom: height - 26 }
       : { left: 62, right: width - 10, top: 8, bottom: height - 22 };
     const first = rows[0].step;
     const last = rows.at(-1).step;
@@ -911,7 +911,7 @@ function createChart(container, { name, series, format, fromZero = false, zeroTe
   return {
     update(next, options) {
       if (options) {
-        ({ name, series } = options);
+        ({ name, series, format, fromZero = false } = options);
         hover = null;
         if (!next.length) {
           geometry = null;
@@ -1172,7 +1172,13 @@ const compareIds = new Set();
 const compareCache = new Map();
 const compareRequests = new Map();
 const compareFailed = new Set();
-const compareMetrics = { loss: 'Train Loss', val_loss: 'Val Loss' };
+const compareMetrics = {
+  loss: { name: 'Train Loss', format: fmtLoss },
+  val_loss: { name: 'Val Loss', format: fmtLoss },
+  lr: { name: '学習率', format: fmtLr, fromZero: true },
+  tokens_per_second: { name: '学習速度', format: (n) => Number.isFinite(n) ? `${fmtRate(n)} tok/s` : '未計測', fromZero: true },
+  vram: { name: 'VRAM', format: (n) => Number.isFinite(n) ? fmtBytes(n) : '未計測', fromZero: true },
+};
 const compareHint = '2 件以上チェックすると重ね合わせ比較できます。1 件でもプレビューできます。';
 let compareMetric = 'loss';
 const compareOverlapNote = h('span');
@@ -1181,6 +1187,11 @@ function showCompareOverlap(overlap) {
     ? ' 重なっている点や近い系列があります。ホバーまたは左右の矢印キーで全系列の値を確認できます。' : '';
 }
 let compareChart;
+
+function measuredValue(row, metric) {
+  const value = row[metric];
+  if (Number.isFinite(value) && (!compareMetrics[metric].fromZero || value >= 0)) return value;
+}
 
 function combineRunMetrics(runs, metric) {
   const byStep = new Map();
@@ -1192,8 +1203,8 @@ function combineRunMetrics(runs, metric) {
       const step = row?.step;
       if (!Number.isSafeInteger(step) || step < 0) continue;
       if (!byStep.has(step)) byStep.set(step, { step });
-      const value = row[metric];
-      if (!Number.isFinite(value)) continue;
+      const value = measuredValue(row, metric);
+      if (value === undefined) continue;
       const point = byStep.get(step);
       if (!(index in point)) stepCount++;
       point[index] = value;
@@ -1207,8 +1218,8 @@ function combineRunMetrics(runs, metric) {
   return { rows: [...byStep.values()].sort((a, b) => a.step - b.step), series };
 }
 
-const canCompare = (row) => row?.has_metrics && row.step > 0;
-const metricsVersion = (row) => canCompare(row) ? `${row.step}/${row.mtime_ms}` : null;
+const metricsVersion = (row) => row.has_metrics ? `${row.step}/${row.mtime_ms}` : null;
+const canCompare = (row) => row.config || (row.has_metrics && row.step > 0);
 
 function syncRunCompareControls() {
   for (const input of $$('#run-summary input[data-compare-run]')) {
@@ -1220,25 +1231,108 @@ function syncRunCompareControls() {
   $('#run-compare-clear').disabled = !compareIds.size;
 }
 
+let diffOnly = false;
+const configFields = [
+  ['kind'], ['preset', ['pretrain', 'sft']], ['batch_size'], ['grad_accum'], ['lr'], ['warmup'],
+  ['max_steps'], ['grad_clip'], ['eval_interval'], ['seed'], ['compile'],
+  ...['source', 'source_which'].map((key) => [key, ['sft', 'dpo', 'grpo']]),
+  ...['reference', 'reference_which'].map((key) => [key, ['dpo', 'grpo']]),
+  ['dataset', ['sft', 'dpo', 'grpo', 'hf-sft']], ['beta', ['dpo']],
+  ...['group_size', 'max_new_tokens', 'clip_eps', 'kl_beta', 'policy_updates'].map((key) => [key, ['grpo']]),
+  ['model', ['hf-sft']], ['max_length', ['hf-sft']],
+  ...['rank', 'alpha', 'dropout', 'targets'].map((key) => ['lora.' + key, ['sft', 'hf-sft']]),
+];
+
+function configCell({ kind, config }, key, kinds) {
+  if (kinds && kind && !kinds.includes(kind)) return { state: 'na', text: '対象外' };
+  let value = key === 'kind' ? kind : config?.[key];
+  if (key.startsWith('lora.')) {
+    const lora = kind === 'hf-sft' ? config : config?.lora;
+    value = lora === null ? null : lora?.[key.slice(5)];
+  }
+  if (value === undefined || (key === 'kind' && !value)) return { state: 'unknown', text: '不明' };
+  if (value === null) return { state: 'unset', value, text: '未設定' };
+  return { state: 'known', value, text: Array.isArray(value) ? JSON.stringify(value) : String(value) };
+}
+
+function configComparison() {
+  const selected = [...compareIds].map((id) => summaries.find((row) => row.run_id === id)).filter(Boolean);
+  const columns = selected.map(({ run_id, config_source, warnings }) => ({
+    run_id, config_source, warnings, label: run_id + (config_source === 'adapter/studio.json' ? '（モデル以外は既定値）' : ''),
+  }));
+  const diff_only = selected.length > 1 && diffOnly;
+  const rows = [];
+  for (const [key, kinds] of configFields) {
+    if (kinds && !selected.some(({ kind }) => kinds.includes(kind))) continue;
+    const cells = selected.map((row) => configCell(row, key, kinds));
+    const applicable = cells.filter((cell) => cell.state !== 'na');
+    const values = applicable.filter((cell) => cell.state !== 'unknown');
+    const different = new Set(values.map((cell) => JSON.stringify(cell.value))).size > 1;
+    const insufficient = !different && applicable.length > 1 && values.length < applicable.length;
+    if (!diff_only || different) rows.push({ key, cells, different, insufficient });
+  }
+  return { columns, rows, diff_only };
+}
+
+function configTable({ columns, rows }) {
+  return [['項目', '判定', ...columns.map((column) => column.label)],
+    ...rows.map(({ key, cells, different, insufficient }) => {
+      const canCompareField = cells.filter((cell) => cell.state !== 'na').length > 1;
+      const verdict = different ? '差分' : insufficient ? '比較情報不足' : canCompareField ? '一致' : '';
+      return [key === 'kind' ? '方式' : key, verdict, ...cells.map((cell) => cell.text)];
+    })];
+}
+
+function renderConfigComparison() {
+  const section = $('#config-comparison');
+  section.hidden = !compareIds.size;
+  if (compareIds.size < 2) diffOnly = false;
+  const filter = $('#config-diff');
+  filter.disabled = compareIds.size < 2;
+  filter.setAttribute('aria-pressed', String(diffOnly));
+  const comparison = configComparison();
+  const [head, ...rows] = configTable(comparison);
+  const region = $('#config-table');
+  if (!rows.length) {
+    region.textContent = '比較できる設定に差分はありません。';
+    return;
+  }
+  const body = rows.map(([key, verdict, ...values], i) => {
+    const different = comparison.rows[i].different;
+    return h('tr', { class: different ? 'different' : null },
+      h('th', { scope: 'row' }, key),
+      h('td', null, different ? h('span', { class: 'config-diff-badge' }, verdict) : verdict),
+      values.map((v) => h('td', null, v)));
+  });
+  region.replaceChildren(
+    h('p', { class: 'hint config-scroll-hint' }, '横にスクロールして全 Run を比較できます'),
+    h('table', null,
+      h('thead', null, h('tr', null, head.map((label) => h('th', { scope: 'col' }, label)))),
+      h('tbody', null, body)));
+}
+
 function runReport() {
   const runs = [];
   for (const id of compareIds) {
     const summary = summaries.find((row) => row.run_id === id);
     if (!summary) continue;
     const history = compareCache.get(id)?.rows ?? [];
-    function losses(metric) {
+    function stats(metric) {
       let best = null;
       let latest = null;
       let step = -1;
       for (const row of history) {
-        if (!Number.isSafeInteger(row?.step) || row.step < 0 || !Number.isFinite(row[metric])) continue;
-        if (best === null || row[metric] < best) best = row[metric];
+        if (!Number.isSafeInteger(row?.step) || row.step < 0) continue;
+        const value = measuredValue(row, metric);
+        if (value === undefined) continue;
+        if (best === null || value < best) best = value;
         if (row.step >= step) {
           step = row.step;
-          latest = row[metric];
+          latest = value;
         }
       }
-      return { best, latest: latest ?? summary[metric] ?? null };
+      if (latest === null && !compareMetrics[metric].fromZero) latest = summary[metric] ?? null;
+      return { best, latest };
     }
     const config = summary.config;
     const keys = ['preset', 'source', 'batch_size', 'grad_accum', 'lr', 'max_steps', 'seed'];
@@ -1246,24 +1340,28 @@ function runReport() {
     if (config?.lora) settings.push(['lora_rank', config.lora.rank]);
     runs.push({
       run_id: id, kind: summary.kind ?? null, steps: summary.step,
-      train_loss: losses('loss'), val_loss: losses('val_loss'),
+      train_loss: stats('loss'), val_loss: stats('val_loss'),
       tokens_per_second: summary.tokens_per_second ?? null,
       config: Object.fromEntries(settings),
+      metrics_failed: compareFailed.has(id),
+      latest_metrics: Object.fromEntries(['lr', 'tokens_per_second', 'vram'].map((key) =>
+        [key, stats(key).latest])),
     });
   }
-  return { exported_at: new Date().toISOString(), runs };
+  return { exported_at: new Date().toISOString(), runs, selected_metric: compareMetric, config_comparison: configComparison() };
 }
 
-function runMarkdown({ exported_at, runs }) {
+function runMarkdown({ exported_at, runs, selected_metric, config_comparison }) {
   const table = markdownTable([
-    ['Run ID', '種別', 'Steps', 'Train 最小', 'Train 最新', 'Val 最小', 'Val 最新', 'Tokens/s', '設定'],
+    ['Run ID', '種別', 'Steps', 'Train 最小', 'Train 最新', 'Val 最小', 'Val 最新', 'Tokens/s', '設定', '最新学習率', '最新学習速度', '最新 VRAM'],
     ...runs.map((run) => [
-      run.run_id, run.kind ?? '不明', run.steps, fmtLoss(run.train_loss.best), fmtLoss(run.train_loss.latest),
+      run.run_id, run.kind ?? '不明', run.steps ?? '-', fmtLoss(run.train_loss.best), fmtLoss(run.train_loss.latest),
       fmtLoss(run.val_loss.best), fmtLoss(run.val_loss.latest), fmtRate(run.tokens_per_second),
       Object.entries(run.config).map(([key, value]) => `${key}=${value}`).join(', ') || '不明',
+      ...Object.entries(run.latest_metrics).map(([key, value]) => run.metrics_failed ? '取得失敗' : compareMetrics[key].format(value)),
     ]),
   ]);
-  return `## Run 比較レポート\n\n出力日時 ${exported_at}\n\n${table}`;
+  return `## Run 比較レポート\n\n出力日時 ${exported_at} · ${compareMetrics[selected_metric].name}\n\n${table}\n\n### 学習設定${config_comparison.diff_only ? "（差分のみ）" : ""}\n\n${markdownTable(configTable(config_comparison))}`;
 }
 
 function bindRunReport() {
@@ -1314,13 +1412,18 @@ function renderRunComparison() {
   }
   const legend = $('#run-compare-legend');
   const plot = $('#run-compare-plot');
+  renderConfigComparison();
+  plot.setAttribute('aria-busy', String(loading));
+  const metric = compareMetrics[compareMetric];
   plot.hidden = legend.hidden = !count || (loading && !rows.length);
-  const items = series.map(({ label, tone, latest, stepCount }) =>
-    h('li', null, seriesKey(tone), h('span', { class: 'run-compare-label' },
-      h('strong', { title: label }, label),
-      h('span', { class: 'run-compare-stats' }, `最新 ${fmtLoss(latest)} · ${fmtInt(stepCount)} ステップ`))));
+  const items = series.map(({ label, tone, latest, stepCount }) => {
+    const stats = compareFailed.has(label) ? '取得失敗' : compareRequests.has(label) ? '取得中'
+      : `最新 ${metric.format(latest)} · ${fmtInt(stepCount)} ステップ`;
+    return h('li', null, seriesKey(tone), h('span', { class: 'run-compare-label' },
+      h('strong', { title: label }, label), h('span', { class: 'run-compare-stats' }, stats)));
+  });
   legend.replaceChildren(...items);
-  compareChart.update(rows, { name: compareMetrics[compareMetric], series });
+  compareChart.update(rows, { ...metric, series });
 }
 
 function refreshRunComparison() {
@@ -1390,10 +1493,11 @@ async function refreshSummary() {
       if (compareCache.get(id).version !== after.get(id)) compareCache.delete(id);
     }
     for (const id of compareIds) {
-      if (!after.get(id)) compareIds.delete(id);
+      if (!after.has(id)) compareIds.delete(id);
       if (before.get(id) !== after.get(id)) compareChanged = true;
     }
     if (compareChanged) refreshRunComparison();
+    else if (compareIds.size) renderConfigComparison();
     if (!rows.length) {
       box.textContent = '比較できる Run はありません。';
       return;
@@ -1971,7 +2075,7 @@ function bindTraining() {
   bindRunReport();
   createCharts();
   compareChart = createChart($('#run-compare-plot'), {
-    name: compareMetrics.loss, series: [], format: fmtLoss, emptyText: 'この指標の計測値はありません', showMissing: true,
+    ...compareMetrics.loss, series: [], emptyText: 'この指標の計測値はありません', showMissing: true,
     onOverlap: showCompareOverlap,
   });
   for (const button of $$('[data-compare-metric]')) {
@@ -1980,6 +2084,10 @@ function bindTraining() {
       renderRunComparison();
     });
   }
+  $('#config-diff').addEventListener('click', () => {
+    diffOnly = !diffOnly;
+    renderConfigComparison();
+  });
   $('#run-compare-clear').addEventListener('click', () => {
     compareIds.clear();
     refreshRunComparison();
@@ -3031,77 +3139,179 @@ function syncExportActions() {
   }
 }
 
-function ollamaTest(tag) {
-  const check = h('button', { type: 'button', class: 'btn' }, 'Ollama 疎通確認');
+function ollamaTest(guide, current) {
+  const button = (text, primary = false) => h('button', { type: 'button', class: primary ? 'btn btn-primary' : 'btn' }, text);
+  const tag = h('input', { type: 'text', value: guide.model_tag, maxlength: 128, spellcheck: 'false', autocapitalize: 'none' });
+  const review = button('登録内容を確認');
+  const cancel = button('キャンセル');
+  const confirm = button('このタグで登録する', true);
+  const message = h('p', { role: 'status' });
+  const summary = h('p');
+  const confirmation = h('div', { class: 'stack ollama-confirm', hidden: true, role: 'group', 'aria-label': '登録の確認' },
+    summary, h('div', { class: 'results-actions' }, cancel, confirm));
+  const check = button('Ollama 疎通確認');
   const badge = h('span', { class: 'badge', role: 'status' }, '未確認');
   const placeholder = (text) => h('option', { value: '' }, text);
-  const models = h('select', { disabled: true }, placeholder('先に疎通確認を実行してください'));
+  const models = h('select', null, placeholder('先に疎通確認を実行してください'));
+  const other = h('select', null, placeholder('比較なし'));
   const prompt = h('textarea', { rows: 3, maxlength: 4096 }, 'こんにちは');
-  const run = h('button', { type: 'button', class: 'btn btn-primary', disabled: true }, 'テスト推論を実行');
+  const run = button('テスト推論を実行', true);
   const output = h('div', { class: 'stack', role: 'status' });
+  let preferred = guide.model_tag;
+  let pending = null;
+  let busy = false;
+  let names = [];
 
-  function sync() {
-    run.disabled = check.disabled || !models.value || !prompt.value.trim();
+  function sync(active = busy) {
+    busy = active;
+    review.disabled = check.disabled = tag.disabled = prompt.readOnly = busy;
+    models.disabled = busy || !names.length;
+    other.disabled = busy || names.length < 2 || !models.value;
+    run.disabled = busy || !models.value || models.value === other.value || !prompt.value.trim();
+    registration.setAttribute('aria-busy', String(busy));
+    test.setAttribute('aria-busy', String(busy));
   }
-  models.addEventListener('change', () => {
+  function dismiss(focus = true) {
+    if (!pending) return false;
+    pending = null;
+    confirmation.hidden = true;
+    if (focus) review.focus();
+    return true;
+  }
+  tag.addEventListener('input', () => { dismiss(false); message.textContent = ''; });
+  cancel.addEventListener('click', () => dismiss());
+  review.addEventListener('click', () => {
+    if (busy) return;
+    const value = tag.value;
+    if (!/^[a-z0-9][a-z0-9._-]{0,95}(?::[a-z0-9][a-z0-9._-]{0,30})?$/.test(value) || value.includes('..')) {
+      dismiss(false);
+      message.textContent = '小文字の英数字で始め、英数字と . _ - を使ってください。連続した点は使えません。名前は96文字、コロン後のタグは31文字までです。';
+      tag.focus();
+      return;
+    }
+    pending = value.includes(':') ? value : value + ':latest';
+    message.textContent = '';
+    summary.textContent = `${guide.export_name}（${guide.precision.toUpperCase()}）を ${pending} として登録します。同じタグのモデルは置き換わります。残す場合は別のタグに変更してください。`;
+    confirmation.hidden = false;
+    cancel.focus();
+  });
+
+  function choices() {
+    const previous = other.value;
+    other.replaceChildren(placeholder('比較なし'), ...names.filter((name) => name !== models.value)
+      .map((name) => h('option', { value: name }, name)));
+    other.value = previous !== models.value && names.includes(previous) ? previous : '';
     output.replaceChildren();
     sync();
-  });
-  prompt.addEventListener('input', sync);
-  check.addEventListener('click', async () => {
-    check.disabled = models.disabled = run.disabled = true;
+  }
+  async function refresh() {
+    sync(true);
     badge.textContent = '確認中…';
-    output.replaceChildren();
+    names = [];
     models.replaceChildren(placeholder('モデルなし'));
+    choices();
     try {
       const status = await api('/api/ollama/status');
+      if (!current()) return;
       if (!status.available) {
         badge.textContent = '未起動（ollama serve で起動してください）';
         return;
       }
-      badge.textContent = `接続済み · ${fmtInt(status.models.length)} モデル`;
-      if (!status.models.length) {
-        output.textContent = '手順 2 でモデルを登録してから、もう一度疎通確認を実行してください。';
-        return;
-      }
+      names = [...new Set(status.models.map(({ name }) => name))];
+      badge.textContent = `接続済み · ${fmtInt(names.length)} モデル`;
+      if (!names.length) return;
       models.replaceChildren(placeholder('モデルを選択'), ...status.models.map(({ name, size }) =>
         h('option', { value: name }, size == null ? name : `${name} · ${fmtBytes(size)}`)));
-      const match = status.models.find(({ name }) => name === tag)
-        ?? status.models.find(({ name }) => name === tag + ':latest');
-      models.value = match?.name ?? '';
-      models.disabled = false;
+      models.value = [preferred, preferred + ':latest'].find((name) => names.includes(name)) ?? '';
+      choices();
     } catch (error) {
-      badge.textContent = '確認できませんでした';
+      if (!current()) return;
+      badge.textContent = '一覧を取得できませんでした';
       output.replaceChildren(errorNotice(error));
     } finally {
-      check.disabled = false;
-      sync();
+      if (current()) sync(false);
     }
-  });
-  run.addEventListener('click', async () => {
-    check.disabled = models.disabled = run.disabled = true;
-    prompt.readOnly = true;
-    output.textContent = '推論中…';
+  }
+  check.addEventListener('click', () => { if (!busy) { dismiss(false); return refresh(); } });
+  confirm.addEventListener('click', async () => {
+    if (busy || !pending || !current()) return;
+    const model_tag = pending;
+    dismiss();
+    sync(true);
+    message.textContent = '登録中…';
     try {
-      const result = await api('/api/ollama/generate', { body: { model: models.value, prompt: prompt.value } });
-      const stats = [result.model];
-      if (result.eval_count != null) stats.push(`${fmtInt(result.eval_count)} トークン`);
-      if (result.total_duration_ms != null) stats.push(`${fmtInt(Math.round(result.total_duration_ms))} ms`);
-      output.replaceChildren(h('pre', null, result.response || '（空の応答）'),
-        h('p', { class: 'hint' }, stats.join(' · ')));
+      const result = await api('/api/exports/' + encodeURIComponent(guide.export_name) + '/ollama/create', {
+        body: { model_tag, export_created_at: guide.export_created_at, confirmed: true },
+      });
+      if (!current()) return;
+      preferred = result.model_tag;
+      message.textContent = `${preferred} を登録しました。`;
     } catch (error) {
-      output.replaceChildren(errorNotice(error));
-    } finally {
-      check.disabled = models.disabled = prompt.readOnly = false;
-      sync();
+      if (!current()) return;
+      if (error.status && error.status !== 504) {
+        message.textContent = ({
+          409: '書き出しが変更されました。ガイドを開き直してください。',
+          503: 'Ollama CLI とサーバーの起動状態を確認してください。',
+          500: '一時ファイルを作成できません。空き容量を確認してください。',
+          502: 'Ollama が登録に失敗しました。GGUF の対応形式を確認してください。',
+        })[error.status] ?? '登録できませんでした。タグと書き出し内容を確認してください。';
+        sync(false);
+        review.focus();
+        return;
+      }
+      message.textContent = '登録結果を確認できません。モデル一覧を確認してください。';
     }
+    await refresh();
+    if (current()) review.focus();
   });
-  return h('section', { class: 'stack ollama-test' },
-    h('h4', null, '4. Studio からローカル Ollama でテスト'),
+
+  models.addEventListener('change', choices);
+  other.addEventListener('change', () => { output.replaceChildren(); sync(); });
+  prompt.addEventListener('input', () => sync());
+  run.addEventListener('click', async () => {
+    if (busy || run.disabled || !current()) return;
+    dismiss(false);
+    const targets = [models.value, other.value].filter(Boolean);
+    const settings = { prompt: prompt.value, temperature: 0, num_predict: 128 };
+    sync(true);
+    output.replaceChildren();
+    for (const model of targets) {
+      const row = h('div', { class: 'stack' }, h('strong', null, model));
+      const progress = h('div', null, '推論中…');
+      row.append(progress);
+      output.append(row);
+      try {
+        const result = await api('/api/ollama/generate', { body: { model, ...settings } });
+        if (!current()) return;
+        const { tok_per_s, total_duration_ms, eval_count } = result;
+        progress.textContent = [
+          '生成速度 ' + compareMetrics.tokens_per_second.format(tok_per_s),
+          '総処理時間 ' + (total_duration_ms == null ? '未計測' : fmtInt(total_duration_ms) + ' ms'),
+          '出力 ' + (eval_count == null ? '未計測' : fmtInt(eval_count) + ' トークン'),
+        ].join(' · ');
+        row.append(h('pre', null, result.response || '（空の応答）'));
+      } catch (error) {
+        if (!current()) return;
+        progress.replaceChildren(errorNotice(error));
+      }
+    }
+    sync(false);
+  });
+  const registration = h('section', { class: 'stack ollama-test' },
+    h('h4', null, 'Studio から登録'),
+    h('p', { class: 'hint' }, 'Ollama を起動してください。一時領域に GGUF 1 個分の空き容量が必要です。'),
+    h('label', { class: 'field' }, h('span', null, 'モデル名とタグ（省略時は :latest）'), tag),
+    h('div', { class: 'results-actions' }, review), confirmation, message);
+  const test = h('section', { class: 'stack ollama-test' },
+    h('h4', null, 'テスト推論と速度比較'),
+    h('p', { class: 'hint' }, '温度 0、最大 128 トークンで順に生成します。生成速度は生成区間のみ、総処理時間はリクエスト全体の値です。ロードやキャッシュの状態で総時間が変わります。'),
     h('div', { class: 'results-actions' }, check, badge),
     h('label', { class: 'field' }, h('span', null, 'モデル'), models),
+    h('label', { class: 'field' }, h('span', null, '比較先（任意）'), other),
     h('label', { class: 'field' }, h('span', null, 'プロンプト'), prompt),
     h('div', { class: 'results-actions' }, run), output);
+  sync();
+  return { registration, test, dismiss };
 }
 
 async function openOllamaGuide(name, trigger) {
@@ -3113,10 +3323,11 @@ async function openOllamaGuide(name, trigger) {
   };
   const closeButton = h('button', { type: 'button', class: 'btn', onclick: close }, '閉じる');
   const header = h('div', { class: 'ollama-heading' }, h('h3', null, 'Ollama ガイド'), closeButton);
+  let controls;
   panel.onkeydown = (event) => {
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
-      close();
+      if (!controls?.dismiss()) close();
     }
   };
   panel.replaceChildren(header, h('p', { role: 'status' }, 'ガイドを読み込み中…'));
@@ -3146,22 +3357,23 @@ async function openOllamaGuide(name, trigger) {
     }
     const { cd, create, run, show } = guide.commands;
     panel.lastChild.remove();
-    panel.append(
-      h('h4', null, '1. Modelfile を保存'),
-      h('p', null, '次の内容を ', h('code', null, guide.gguf_path), ' と同じフォルダーに Modelfile という名前で保存します。'),
-      h('pre', null, code),
-      h('div', { class: 'export-actions' },
-        h('button', { type: 'button', class: 'btn', onclick: copy }, icon('copy'), 'Modelfile をコピー'),
-        h('button', { type: 'button', class: 'btn', onclick: download }, 'Modelfile をダウンロード'), feedback),
-      h('h4', null, '2. モデルを登録'),
-      h('p', null, 'Ollama を起動し、ターミナルで順に実行します。'),
-      commandList([cd, create]),
-      h('h4', null, '3. テスト起動'),
-      commandList([run]),
-      h('p', null, 'プロンプトに「こんにちは」と入力します。/bye で終了後、次のコマンドで設定を確認できます。'),
-      commandList([show]),
-      h('ul', null, guide.notes.map((note) => h('li', null, note))),
-      ollamaTest(guide.model_tag));
+    controls = ollamaTest(guide, () => !panel.hidden && panel.contains(header));
+    panel.append(controls.registration, controls.test,
+      h('details', null, h('summary', null, 'ターミナルで手動登録する手順'),
+        h('h4', null, '1. Modelfile を保存'),
+        h('p', null, '次の内容を ', h('code', null, guide.gguf_path), ' と同じフォルダーに Modelfile という名前で保存します。'),
+        h('pre', null, code),
+        h('div', { class: 'export-actions' },
+          h('button', { type: 'button', class: 'btn', onclick: copy }, icon('copy'), 'Modelfile をコピー'),
+          h('button', { type: 'button', class: 'btn', onclick: download }, 'Modelfile をダウンロード'), feedback),
+        h('h4', null, '2. モデルを登録'),
+        h('p', null, 'Ollama を起動し、ターミナルで順に実行します。'),
+        commandList([cd, create]),
+        h('h4', null, '3. テスト起動'),
+        commandList([run]),
+        h('p', null, 'プロンプトに「こんにちは」と入力します。/bye で終了後、次のコマンドで設定を確認できます。'),
+        commandList([show]),
+        h('ul', null, guide.notes.map((note) => h('li', null, note)))));
   } catch (error) {
     if (panel.contains(header)) panel.lastChild.replaceWith(errorNotice(error));
   }

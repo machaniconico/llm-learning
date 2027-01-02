@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
@@ -57,6 +58,7 @@ from .eval_suite import (
 )
 from .evaluation import evaluate_model
 from .export import (
+    ExportChanged,
     Manifest,
     _safe,
     build_ollama_guide,
@@ -66,6 +68,7 @@ from .export import (
     list_exports,
     load_export_model,
     read_export,
+    stage_gguf,
     validate_export_weights,
 )
 from .generate import chat_prompt_ids, generate, prompt_ids
@@ -245,6 +248,70 @@ def ollama_guide(export_name: str) -> dict:
         raise HTTPException(404, "export not found") from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+class OllamaCreateRequest(Settings):
+    model_tag: str
+    export_created_at: float = Field(strict=True, gt=0)
+    confirmed: bool = Field(strict=True)
+
+
+def _register_export(name: str, body: OllamaCreateRequest) -> dict:
+    try:
+        RUN_ID_ADAPTER.validate_python(name)
+        tag = ollama.canonical_tag(body.model_tag)
+        if not body.confirmed:
+            raise ValueError
+        with tempfile.TemporaryDirectory(prefix="studio-ollama-", dir="/tmp") as temp:
+            directory = Path(temp)
+            try:
+                stage_gguf(name, body.export_created_at, directory)
+            except FileNotFoundError as exc:
+                raise HTTPException(404, "Export not found") from exc
+            ollama.create(tag, directory)
+        return {"export_name": name, "model_tag": tag, "registered": True}
+    except ExportChanged as exc:
+        raise HTTPException(409, "Export changed") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid export or confirmation") from exc
+    except ollama.OllamaUnavailableError as exc:
+        logger.warning("Ollama create unavailable")
+        raise HTTPException(503, "Ollama unavailable") from exc
+    except ollama.OllamaUpstreamError as exc:
+        raise HTTPException(502, "Ollama create failed") from exc
+    except TimeoutError as exc:
+        logger.warning("Ollama create timeout")
+        raise HTTPException(504, "Ollama create timeout") from exc
+    except OSError as exc:
+        logger.error("Ollama staging I/O error")
+        raise HTTPException(500, "Staging failed") from exc
+
+
+@app.post("/api/exports/{export_name}/ollama/create", status_code=201)
+async def ollama_create(export_name: str, request: HTTPRequest) -> dict:
+    headers = request.headers
+    host = headers.get("host", "").lower()
+    match = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?", host)
+    if (
+        not request.client
+        or request.client.host not in {"127.0.0.1", "::1"}
+        or not match
+        or not 1 <= int(match[1] or 80) <= 65535
+        or len(headers.getlist("host")) != 1
+        or headers.getlist("origin") != [f"{request.scope['scheme']}://{host}"]
+        or any(k == "forwarded" or k.startswith("x-forwarded-") for k in headers)
+    ):
+        raise HTTPException(403, "Local same-origin requests only")
+    if (
+        len(headers.getlist("content-type")) != 1
+        or headers["content-type"].split(";")[0].strip().lower() != "application/json"
+    ):
+        raise HTTPException(415, "Expected application/json")
+    try:
+        body = OllamaCreateRequest.model_validate_json(await request.body())
+    except ValidationError as exc:
+        raise HTTPException(422, "Invalid registration request") from exc
+    return await run_in_threadpool(_register_export, export_name, body)
 
 
 @app.get("/api/exports")

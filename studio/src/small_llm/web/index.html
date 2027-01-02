@@ -284,11 +284,14 @@
           <section class="stack run-management" aria-labelledby="run-summary-title">
             <h2 id="run-summary-title">Run の比較・管理</h2>
             <section class="chart chart-wide stack" id="run-compare-card" aria-labelledby="run-compare-title">
-              <h3 id="run-compare-title">Loss カーブの比較</h3>
+              <h3 id="run-compare-title">学習指標と設定の比較</h3>
               <div class="results-actions">
                 <div class="results-actions" role="group" aria-label="比較する指標">
                   <button type="button" class="btn" data-compare-metric="loss" aria-pressed="true">Train Loss</button>
                   <button type="button" class="btn" data-compare-metric="val_loss" aria-pressed="false">Val Loss</button>
+                  <button type="button" class="btn" data-compare-metric="lr" aria-pressed="false">学習率</button>
+                  <button type="button" class="btn" data-compare-metric="tokens_per_second" aria-pressed="false">学習速度</button>
+                  <button type="button" class="btn" data-compare-metric="vram" aria-pressed="false">VRAM</button>
                 </div>
                 <button type="button" class="btn" id="run-compare-clear" disabled>比較を解除</button>
               </div>
@@ -300,6 +303,13 @@
               <p class="hint" id="run-compare-status" role="status">2 件以上チェックすると重ね合わせ比較できます。1 件でもプレビューできます。</p>
               <ul class="legend" id="run-compare-legend" aria-label="比較グラフの凡例" hidden></ul>
               <div class="plot" id="run-compare-plot" hidden></div>
+              <section class="stack" id="config-comparison" hidden>
+                <div class="results-actions">
+                  <h4>ハイパーパラメータ</h4>
+                  <button type="button" class="btn" id="config-diff" aria-pressed="false">差分のみ</button>
+                </div>
+                <div id="config-table" role="region" aria-label="学習設定の比較" tabindex="0"></div>
+              </section>
             </section>
             <div class="table-scroll" id="run-summary" role="region" aria-labelledby="run-summary-title" tabindex="0">読み込み中…</div>
           </section>

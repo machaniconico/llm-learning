@@ -160,6 +160,8 @@ function tabUrl(tabId: StudioTab) {
   return `${studioUrl}#${tabId}`;
 }
 
+export const STUDIO_RADAR_URL = tabUrl("radar");
+
 export function studioExperimentFor(slug?: string) {
   const experiment: Experiment | undefined =
     slug && Object.hasOwn(experiments, slug)

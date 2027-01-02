@@ -197,7 +197,114 @@
     text-align: right;
     font-weight: 500;
   }
+  & :is(.model-vram, table) {
+    font-variant-numeric: tabular-nums;
+  }
+  & :is(.model-radar, th, td) {
+    overflow-wrap: anywhere;
+  }
+  & .model-radar {
+    border-bottom: 1px solid var(--color-border-strong);
+    padding-bottom: 16px;
+    margin-top: 16px;
+  }
+  & .model-vram {
+    scroll-margin-top: 96px;
+  }
+  & .model-vram summary {
+    min-height: 44px;
+    font-size: 19px;
+    font-weight: 600;
+    padding-block: 7px;
+  }
+  & .vram-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+    margin-block: 16px;
+  }
+  & .vram-grid fieldset {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 12px;
+    margin: 0;
+  }
+  & .vram-grid label {
+    margin: 0;
+    min-width: 0;
+  }
+  & .vram-grid select {
+    border-color: color-mix(
+      in srgb,
+      var(--color-ink-muted) 65%,
+      var(--color-border-strong)
+    );
+  }
+  & .vram-grid select:focus-visible {
+    border-color: var(--color-accent);
+  }
+  & .vram-grid button[aria-pressed="true"]:enabled {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-base);
+  }
+  & .vram-grid input[type="range"] {
+    accent-color: var(--color-accent);
+    cursor: pointer;
+    padding: 0;
+    margin-inline: 0;
+  }
+  & .vram-wide {
+    grid-column: 1/-1;
+  }
+  & .vram-grid [role="status"] strong {
+    font:
+      600 22px "JetBrains Mono",
+      monospace;
+    color: var(--color-accent);
+  }
+  & .vram-stack {
+    display: flex;
+    height: 14px;
+    margin-block: 12px;
+  }
+  & .vram-key {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 6px;
+  }
+  & .vram-gpu-fits > div {
+    align-items: baseline;
+  }
+  & .vram-gpu-fits dt {
+    color: var(--color-ink);
+    white-space: nowrap;
+  }
+  & .vram-fit {
+    display: inline-block;
+    min-inline-size: 5em;
+    padding-inline: 0.5em;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    color: var(--color-accent);
+    text-align: center;
+  }
+  & .vram-fit.vram-over {
+    color: var(--color-warning);
+  }
+  & .vram-grid h3 {
+    border-top: 1px solid var(--color-border-strong);
+    margin-top: 12px;
+    padding-block: 12px 4px;
+    font-size: 16px;
+  }
   @container (max-width:740px) {
+    & .vram-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
     & .model-filters {
       grid-template-columns: 1fr 1fr;
     }
@@ -213,14 +320,20 @@
     }
   }
   @container (max-width:540px) {
+    & .vram-grid fieldset {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    & .vram-grid button {
+      flex: 1 0 40%;
+    }
     & article {
       grid-template-columns: minmax(0, 1fr);
     }
     & .model-filters {
       grid-template-columns: 1fr 1fr;
     }
-    & label:first-child,
-    & label:last-child {
+    & .model-filters label:first-child,
+    & .model-filters label:last-child {
       grid-column: 1/-1;
     }
     & .model-tray {
@@ -228,6 +341,38 @@
     }
     & .model-actions {
       margin-top: 6px;
+    }
+  }
+}
+
+/* Keep the catalog controls reachable when zoom leaves less than a phone width. */
+@media (max-width: 790px) {
+  body:has(.model-catalog) {
+    --mobile-track-height: 78px;
+    & header {
+      display: flex;
+      flex-wrap: wrap;
+      height: auto;
+      min-height: var(--mobile-topbar-height);
+      gap: 2px;
+      padding-inline: 4px;
+    }
+    & header :is(button, a) {
+      min-width: 44px;
+      min-height: 44px;
+    }
+    & header .brand {
+      margin-right: auto;
+    }
+    & header .track-selector {
+      top: 100%;
+    }
+    & header .tabs button {
+      white-space: normal;
+      padding-inline: 4px;
+    }
+    & .model-catalog :is(:focus, .model-vram) {
+      scroll-margin-top: 180px;
     }
   }
 }

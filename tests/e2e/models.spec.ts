@@ -1,7 +1,7 @@
+import AxeBuilder from "@axe-core/playwright";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   BASE_PATH,
-  blockingAxeViolations,
   originOf,
   useTheme,
   watchExternalRequests,
@@ -15,6 +15,8 @@ import {
 } from "../../src/domain/models/catalog";
 import { parseCatalog } from "../../src/domain/models/schema";
 
+const radarUrl = "http://127.0.0.1:8765/#radar";
+const radarName = "Studio Model Radar を開く";
 const models = assemble(parseCatalog(data));
 const promptPrice = models[0]!.router?.pricingUsdPerToken.prompt;
 const expectedPromptPrice =
@@ -46,9 +48,18 @@ test("static first page, local lessons and both entry points", async ({
   await expect(staticPage.locator("main article").first()).toContainText(
     data.curated[0]!.openRouterId,
   );
+  const radar = staticPage.getByRole("link", { name: radarName, exact: true });
+  await expect(radar).toBeVisible();
+  await expect(radar).toHaveText(radarName);
+  await expect(radar).toHaveAttribute("href", radarUrl);
+  await expect(
+    staticPage.getByText("cd studio && uv run llm studio", { exact: true }),
+  ).toBeVisible();
   const links = await staticPage
     .locator("main a")
     .evaluateAll((els) => els.map((e) => e.getAttribute("href")));
+  expect(links.filter((link) => link === radarUrl)).toHaveLength(1);
+  links.splice(links.indexOf(radarUrl), 1);
   expect(links.length).toBeGreaterThan(0);
   for (const link of links)
     expect(link).toMatch(/^\/llm-learning\/learn\/[a-z0-9-]+$/);
@@ -233,6 +244,7 @@ for (const theme of ["light", "dark"] as const)
           .getByText(expectedPromptPrice, { exact: true })
           .first(),
       ).toBeVisible();
+      await page.getByText("VRAM 計算機", { exact: true }).click();
       for (const width of [375, 390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 844 });
         await page.getByRole("button", { name: "比較する" }).click();
@@ -248,7 +260,7 @@ for (const theme of ["light", "dark"] as const)
         ).toBe(true);
         const region = page.getByRole("region", { name: "モデル比較表" });
         if (width < 400) await expect(region).toHaveAttribute("tabindex", "0");
-        if (width === 390) {
+        if (width < 400) {
           await expect(
             page.getByText("横にスクロールして比較できます"),
           ).toBeVisible();
@@ -269,8 +281,32 @@ for (const theme of ["light", "dark"] as const)
             .poll(() => region.evaluate((el) => el.scrollLeft))
             .toBeGreaterThan(0);
         }
-        if (width === 375 || width === 1440)
-          expect(await blockingAxeViolations(page)).toEqual([]);
+        if (width === 375 || width === 1440) {
+          const { violations } = await new AxeBuilder({ page })
+            .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+            .analyze();
+          expect(violations).toEqual([]);
+          const small = await page
+            .locator("main :is(summary,button,input,select,a)")
+            .evaluateAll((els) =>
+              els
+                .filter(
+                  (el) =>
+                    el.getBoundingClientRect().width < 44 ||
+                    el.getBoundingClientRect().height < 44,
+                )
+                .map((el) => el.outerHTML),
+            );
+          expect(small).toEqual([]);
+          const overflow = await page.evaluate(() => {
+            const root = document.documentElement;
+            root.style.zoom = "150%";
+            const extra = root.scrollWidth - innerWidth;
+            root.style.removeProperty("zoom");
+            return extra;
+          });
+          expect(overflow).toBeLessThanOrEqual(0);
+        }
         await page.keyboard.press("Escape");
         await expect(
           page.getByRole("button", { name: "比較する" }),
@@ -279,3 +315,110 @@ for (const theme of ["light", "dark"] as const)
       expect(external).toEqual([]);
     },
   );
+
+test("E1 calculator precision, context and batch stay local", async ({
+  page,
+  baseURL,
+}) => {
+  const external = watchExternalRequests(page, originOf(baseURL));
+  await page.goto("models");
+  await expect(add(page).first()).toBeEnabled();
+  await page.getByText("VRAM 計算機").click();
+  const panel = page.locator(".model-vram");
+  const total = panel.getByRole("status");
+  const gpu = (n: number) =>
+    panel.getByText(n + " GiB", { exact: true }).locator("..");
+  await expect(total).toContainText("5.66 GiB");
+  await expect(gpu(8)).toContainText("収まる");
+  const precision = panel.getByLabel("重み精度");
+  await precision.selectOption("fp16");
+  await expect(total).toContainText("17.44 GiB");
+  for (const n of [8, 16]) await expect(gpu(n)).toContainText("超過");
+  await expect(gpu(24)).toContainText("収まる");
+  await precision.selectOption("q4_0");
+  const slider = panel.getByRole("slider");
+  await slider.press("End");
+  await expect(slider).toHaveValue("131072");
+  await slider.press("Home");
+  await expect(slider).toHaveValue("1024");
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveValue("2048");
+  await panel.getByText("8,192", { exact: true }).click();
+  await expect(slider).toHaveValue("8192");
+  await expect(total).toContainText("6.21 GiB");
+  await panel.getByText("4,096", { exact: true }).click();
+  await panel.getByLabel("バッチ").selectOption("2");
+  await expect(total).toContainText("6.21 GiB");
+  await panel.getByLabel("KV 精度").selectOption("int8");
+  await expect(total).toContainText("5.66 GiB");
+  expect(external).toEqual([]);
+});
+
+test("E2 comparison shares conditions and retains overrides only while selected", async ({
+  page,
+}) => {
+  await page.goto("models");
+  const main = page.locator("main");
+  const qwen = "Qwen4 35B A3B",
+    astra = "GPT-6.3 Astra";
+  for (const name of [qwen, astra]) {
+    await main
+      .locator("article")
+      .filter({ has: page.getByRole("heading", { name, exact: true }) })
+      .getByText("比較に追加")
+      .click();
+  }
+  await main.getByText("VRAM 計算機").click();
+  const compare = main.getByRole("button", { name: "比較する" });
+  await compare.click();
+  const cells = main
+    .getByRole("row", { name: /^推定 VRAM 合計/ })
+    .getByRole("cell");
+  await expect(cells).toHaveText(["21.22 GiB", "規模を選択"]);
+  await expect(main.getByText("名称から推定", { exact: true })).toBeVisible();
+  const manual = main.getByLabel(astra + " のモデル規模");
+  await manual.selectOption({ label: "8B" });
+  await manual.press("Escape");
+  await expect(main.getByText(/手動プリセット.*ウェイト非公開/)).toBeVisible();
+  await expect(cells).toHaveText(["21.22 GiB", "5.66 GiB"]);
+  await main.getByText("比較を閉じる").click();
+  await main.getByRole("searchbox").fill("gryphe/mythomax-l2-13b");
+  await add(page).first().click();
+  await main.getByText("条件をクリア").click();
+  await expect(add(page).nth(1)).toBeDisabled();
+  await compare.click();
+  await expect(main.locator("thead th").nth(1)).toHaveText(qwen);
+  await expect(main.locator("thead th").nth(2)).toHaveText(astra);
+  await main.locator(".model-vram").getByText("8,192", { exact: true }).click();
+  await expect(cells).toHaveText([
+    "21.77 GiB",
+    "6.21 GiB",
+    "上限超過のため保留",
+  ]);
+  await expect(main.getByText("上限 4,096 tokens を超過")).toBeVisible();
+  await expect(
+    main.getByRole("row", { name: /^KV キャッシュ/ }).getByRole("cell"),
+  ).toHaveText(["1.00 GiB", "1.00 GiB", "上限超過のため保留"]);
+  await main.locator(".model-vram").getByText("4,096", { exact: true }).click();
+  await expect(cells.last()).toHaveText(/GiB/);
+  await main.getByRole("button", { name: astra + " を解除" }).click();
+  await add(page).first().click();
+  await expect(cells.last()).toHaveText("規模を選択");
+  await expect(manual).toHaveValue("");
+});
+
+test("E3 Radar opens the local Studio document only on activation", async ({
+  page,
+  baseURL,
+}) => {
+  const external = watchExternalRequests(page, originOf(baseURL));
+  await page.route("http://127.0.0.1:8765/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<h1>Radar</h1>" }),
+  );
+  await page.goto("models");
+  await expect(add(page).first()).toBeEnabled();
+  expect(external).toEqual([]);
+  await page.getByRole("link", { name: radarName }).click();
+  await expect(page).toHaveURL(radarUrl);
+  await expect(page.getByRole("heading", { name: "Radar" })).toBeVisible();
+});

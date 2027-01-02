@@ -9,6 +9,21 @@ import {
 import { course } from "../domain/curriculum/course";
 import { pathFor } from "../paths";
 
+import {
+  STUDIO_RADAR_URL,
+  STUDIO_START_COMMAND,
+} from "../domain/curriculum/studio-links";
+import { estimateVram, inferParameterCount } from "../numerics/vram";
+import { formatBytesIEC } from "../numerics/cost-models";
+import {
+  ModelVramCalculator,
+  SizeOptions,
+  attentionNote,
+  initialSettings,
+  type Settings,
+} from "./ModelVramCalculator";
+
+type Selection = Model & { manualSize?: number };
 const missing = "未取得";
 const usd = (value?: number | null) =>
   value == null ? missing : "$" + unitPrice(value);
@@ -66,15 +81,63 @@ const metrics: [string, (m: Model) => ReactNode][] = [
 ];
 function Comparison({
   selected,
+  settings,
+  setSize,
   close,
 }: {
-  selected: Model[];
+  selected: Selection[];
+  settings: Settings;
+  setSize: (key: string, size?: number) => void;
   close: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   const [fade, setFade] = useState(false);
+  const columns = selected.map((m) => {
+    const inferred = inferParameterCount(m.title, m.id);
+    const parameterCount = m.manualSize ?? inferred;
+    const limit = m.router?.contextTokens;
+    const exceeded = limit != null && settings.contextTokens > limit;
+    const result =
+      parameterCount && !exceeded
+        ? estimateVram({ ...settings, parameterCount })
+        : null;
+    const pending = exceeded ? "上限超過のため保留" : "規模を選択";
+    return {
+      model: m,
+      result,
+      pending,
+      size: (
+        <>
+          <select
+            aria-label={m.title + " のモデル規模"}
+            value={m.manualSize ?? ""}
+            onChange={(e) =>
+              setSize(m.key, Number(e.target.value) || undefined)
+            }
+          >
+            <option value="">
+              {inferred ? inferred / 1e9 + "B（自動）" : "規模を選択"}
+            </option>
+            <SizeOptions />
+          </select>
+          {!m.manualSize && inferred && <p>名称から推定</p>}
+          {m.manualSize && (
+            <p>
+              手動プリセット
+              {m.router?.isOpenWeight === false &&
+                "（ウェイト非公開のため仮定に基づく試算）"}
+            </p>
+          )}
+          {limit == null && <p>上限未取得。共通条件で試算します。</p>}
+          {exceeded && (
+            <p className="vram-over">上限 {count(limit)} tokens を超過</p>
+          )}
+        </>
+      ),
+    };
+  });
   const description = "取得時点の基本単価（USD / 100万トークン）と仕様";
   useEffect(() => {
     heading.current?.focus();
@@ -98,7 +161,8 @@ function Comparison({
   return (
     <section
       onKeyDown={(e) => {
-        if (e.key === "Escape") close();
+        if (e.key === "Escape" && !(e.target instanceof HTMLSelectElement))
+          close();
       }}
     >
       <div className="model-bar">
@@ -110,6 +174,12 @@ function Comparison({
       <p className="model-comparison-description" aria-hidden="true">
         {description}
       </p>
+      <p>
+        重み {settings.weightPrecision.toUpperCase()} · KV{" "}
+        {settings.kvPrecision.toUpperCase()} · {count(settings.contextTokens)}{" "}
+        tokens · バッチ {settings.batchSize}
+      </p>
+      <p className="muted">{attentionNote(settings.attention)}</p>
       <div className="model-scroll-frame" data-fade={fade}>
         <div
           ref={wrapper}
@@ -131,6 +201,32 @@ function Comparison({
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row">モデル規模</th>
+                {columns.map(({ model, size }) => (
+                  <td key={model.key}>{size}</td>
+                ))}
+              </tr>
+              <tr>
+                <th scope="row">KV キャッシュ</th>
+                {columns.map(({ model, result, pending }) => (
+                  <td key={model.key}>
+                    {result ? formatBytesIEC(result.kvBytes) : pending}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <th scope="row">
+                  推定 VRAM 合計（{settings.weightPrecision.toUpperCase()}）
+                </th>
+                {columns.map(({ model, result, pending }) => (
+                  <td key={model.key}>
+                    <strong>
+                      {result ? formatBytesIEC(result.totalBytes) : pending}
+                    </strong>
+                  </td>
+                ))}
+              </tr>
               {metrics.map(([label, value]) => (
                 <tr key={label}>
                   <th scope="row">{label}</th>
@@ -207,7 +303,8 @@ export default function ModelCatalog({ models }: { models: Model[] }) {
   const [ready, setReady] = useState(false);
   const [conditions, setConditions] = useState(defaults);
   const [page, setPage] = useState(0);
-  const [selected, select] = useState<Model[]>([]);
+  const [selected, select] = useState<Selection[]>([]);
+  const [settings, setSettings] = useState(initialSettings);
   const [open, setOpen] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const tray = useRef<HTMLHeadingElement>(null);
@@ -220,7 +317,7 @@ export default function ModelCatalog({ models }: { models: Model[] }) {
     setConditions({ ...conditions, ...patch });
     setPage(0);
   }
-  function choose(next: Model[], fromTray = false) {
+  function choose(next: Selection[], fromTray = false) {
     select(next);
     if (fromTray || (open && next.length < 2)) tray.current?.focus();
     if (next.length < 2) setOpen(false);
@@ -233,7 +330,30 @@ export default function ModelCatalog({ models }: { models: Model[] }) {
     setPage(n);
     results.current?.focus();
   }
-  if (!models.length) return <p>掲載モデルはまだありません</p>;
+  const calculator = (
+    <ModelVramCalculator
+      ready={ready}
+      settings={settings}
+      onChange={setSettings}
+    />
+  );
+  const radar = (
+    <div className="model-radar">
+      <a href={STUDIO_RADAR_URL}>Studio Model Radar を開く</a>
+      <p>
+        自分の端末でリポジトリ直下から <code>{STUDIO_START_COMMAND}</code>{" "}
+        を実行し、Studio を起動してから開いてください。
+      </p>
+    </div>
+  );
+  if (!models.length)
+    return (
+      <>
+        {calculator}
+        {radar}
+        <p>掲載モデルはまだありません</p>
+      </>
+    );
   return (
     <>
       <div className="model-filters" role="search">
@@ -321,9 +441,22 @@ export default function ModelCatalog({ models }: { models: Model[] }) {
           </div>
         )}
       </section>
+      {calculator}
       <div id="comparison">
-        {open && <Comparison selected={selected} close={close} />}
+        {open && (
+          <Comparison
+            selected={selected}
+            settings={settings}
+            setSize={(key, manualSize) =>
+              select(
+                selected.map((m) => (m.key === key ? { ...m, manualSize } : m)),
+              )
+            }
+            close={close}
+          />
+        )}
       </div>
+      {radar}
       <div className="model-bar">
         <h2 ref={results} tabIndex={-1} aria-live="polite">
           掲載モデル　{rows.length}件
